@@ -5,7 +5,7 @@ Status: planned; transport implementation and qualification are pending.
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
 - Branch: `chempas-a-convect`, from `chempas-a` at
   `89008ed50ce8f9ffd10876deed7c9a48ec573a38`.
-- Companion/dependency: [PBL transport plan](https://github.com/NCAR/CheMPAS-A/blob/chempas-a-pbl/docs/plans/pbl-transport.md).
+- Companion/dependency: [PBL transport plan](https://github.com/broomfield-digital/CheMPAS-A/blob/chempas-a-pbl-complete/docs/plans/pbl-transport.md).
 - Coordination: [MUSICA #1073](https://github.com/NCAR/musica/issues/1073).
 - Source/issue audit: 2026-10-18. These are development plans, not supported
   capabilities. Standalone MICM contribution #39 is a separate effort.

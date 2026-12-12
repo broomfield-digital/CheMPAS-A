@@ -86,7 +86,7 @@ interface and helpers there; the MICM and MIEM adapters require `MUSICA=true`.
 The resulting archive remains `src/core_atmosphere/chemistry/libchem.a`.
 
 Implementation plans for gas-phase physics are tracked on the feature branches:
-[PBL transport](https://github.com/NCAR/CheMPAS-A/blob/chempas-a-pbl/docs/plans/pbl-transport.md)
+[PBL transport](https://github.com/broomfield-digital/CheMPAS-A/blob/chempas-a-pbl-complete/docs/plans/pbl-transport.md)
 and [convective transport](https://github.com/NCAR/CheMPAS-A/blob/chempas-a-convect/docs/plans/convective-transport.md).
 These plans describe pending work and qualification requirements.
 
