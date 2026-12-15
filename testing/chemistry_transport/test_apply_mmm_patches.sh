@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Self-test for src/core_atmosphere/physics/apply_mmm_patches.sh, over every
-# MANIFEST entry (YSU, P3; MYNN, P4): a pristine MMM-physics file is patched
-# to the recorded result, a patched file is left
-# alone, and a file with other edits is refused. --revert (run by the physics
+# MANIFEST entry (YSU, P3; MYNN, P4; new Tiedtke, C3): a pristine MMM-physics
+# file is patched to the recorded result, a patched file is left
+# alone, and a file with other edits is refused. The new Tiedtke patch is Laura
+# Fowler's export plus a CheMPAS-A part, kept alone in
+# cu_ntiedtke-export-plumes.chempas-part.diff: reversing that part leaves her
+# file byte for byte. --revert (run by the physics
 # Makefile before checkout_externals, which skips every external while one has
 # local changes) restores the pinned file and a clean external; applying again
 # restores the patched file with its earlier modification time, so an unchanged
@@ -42,14 +45,22 @@ all_hashes() {
     local t
     for t in "${targets[@]}"; do [[ $(hash "$t") == $(recorded "$t" "$1") ]] || return 1; done
 }
-check '(( ${#targets[@]} == 3 ))' "MANIFEST lists the YSU and the two MYNN targets"
+check '(( ${#targets[@]} == 4 ))' "MANIFEST lists the YSU, the two MYNN and the new Tiedtke targets"
 
 check '"$script" > "$work/out1" 2>&1' "pristine files are patched"
 check 'all_hashes 4' "patched files have the recorded hashes"
 check 'grep -q xkzqx "$mmm/bl_ysu.F90"' "YSU export argument is present"
 check 'grep -q "aw_up,ent_up" "$mmm/bl_mynn_subroutines.F90" && grep -q "aw_dn,ent_dn" "$mmm/bl_mynn_subroutines.F90" && grep -q edmf_aw_dn "$mmm/bl_mynn.F90"' \
       "MYNN plume export arguments are present"
-check '"$script" > "$work/out2" 2>&1 && (( $(grep -c "already patched" "$work/out2") == 3 ))' \
+check 'grep -q "pmfu_entr,pmfd_entr,pqu,plu,pqd,errmsg" "$mmm/cu_ntiedtke.F90"' \
+      "new Tiedtke plume export arguments are present"
+# Fowler's cu_ntiedtke.F90 (PACE-DAAQ/MMM-physics, gocart2G/cu_ntiedtke, 2da4b02)
+fowler_sha256=7bc4e0239d749d8aa023c0978feaab80ae03016bcbcac8932e560ffb03365945
+mkdir "$work/fowler"
+cp "$mmm/cu_ntiedtke.F90" "$work/fowler/"
+check 'patch --quiet --reverse "$work/fowler/cu_ntiedtke.F90" < "$work/physics/patches/mmm-physics/cu_ntiedtke-export-plumes.chempas-part.diff" && [[ $(sha256sum "$work/fowler/cu_ntiedtke.F90" | cut -d" " -f1) == "$fowler_sha256" ]]' \
+      "patched cu_ntiedtke.F90 with the CheMPAS-A part reversed is Fowler's file"
+check '"$script" > "$work/out2" 2>&1 && (( $(grep -c "already patched" "$work/out2") == 4 ))' \
       "second application is a no-op"
 
 for t in "${targets[@]}"; do touch -d "2001-02-03 04:05:06" "$mmm/$t"; done
@@ -57,7 +68,7 @@ before=$(stat -c %Y "$mmm/bl_ysu.F90")
 check '"$script" --revert > "$work/out4" 2>&1' "revert succeeds"
 check 'all_hashes 3' "revert restores the pinned files"
 check '[[ -z $(git -C "$mmm" status --porcelain) ]]' "revert leaves the external clean for checkout_externals"
-check '"$script" --revert > "$work/out5" 2>&1 && (( $(grep -c "not patched" "$work/out5") == 3 )) && all_hashes 3' \
+check '"$script" --revert > "$work/out5" 2>&1 && (( $(grep -c "not patched" "$work/out5") == 4 )) && all_hashes 3' \
       "reverting the pinned files is a no-op"
 check '"$script" > "$work/out6" 2>&1 && all_hashes 4' "applying after a revert patches again"
 check 'for t in "${targets[@]}"; do [[ $(stat -c %Y "$mmm/$t") == "$before" ]] || exit 1; done' \

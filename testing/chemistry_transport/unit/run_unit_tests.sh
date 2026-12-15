@@ -37,7 +37,7 @@ fi
 
 framework=$repo/src/framework
 core=$repo/src/core_atmosphere
-# The YSU and MYNN column tests need the MMM-physics export patches (idempotent).
+# The YSU, MYNN and new Tiedtke column tests need the MMM-physics export patches (idempotent).
 "$core/physics/apply_mmm_patches.sh" > /dev/null
 esmf_time=$repo/src/external/esmf_time_f90
 
@@ -54,6 +54,10 @@ sources=(
     "$core/physics/physics_wrf/bl_mynn_pre.F"
     "$core/physics/physics_wrf/bl_mynn_post.F"
     "$core/physics/physics_wrf/module_bl_mynn.F"
+    "$core/physics/physics_mmm/cu_ntiedtke.F90"
+    "$core/physics/physics_wrf/cu_ntiedtke_pre.F"
+    "$core/physics/physics_wrf/cu_ntiedtke_post.F"
+    "$core/physics/physics_wrf/module_cu_ntiedtke.F"
     "$core/physics/mpas_atmphys_tracer_column.F"
     "$core/physics/mpas_atmphys_pbl_diffusion.F"
     "$core/physics/mpas_atmphys_pbl_edmf.F"
@@ -63,7 +67,7 @@ sources=(
 )
 support=("$here/unit_assert.F90")
 # Test helpers that use production modules, compiled after the sources.
-late_support=("$here/mynn_column.F90")
+late_support=("$here/mynn_column.F90" "$here/ntiedtke_column.F90")
 # Reference column fixtures (columns/make_diffusion_fixtures.py).
 export CHEMPAS_UNIT_COLUMNS=${CHEMPAS_UNIT_COLUMNS:-$here/../columns}
 
