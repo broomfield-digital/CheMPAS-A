@@ -4,10 +4,11 @@ Status: planned; there is no convective transport code yet. The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
 records what changed since the original audit of 2026-10-18. Of its
-[decisions](#decisions-in-this-refresh), the user confirmed three on
-2026-12-15: the scheme order, the harness copy and the global test case. The
-others are still proposed. These are development plans, not supported
-capabilities.
+[decisions](#decisions-in-this-refresh), the user confirmed six on
+2026-12-15: the scheme order, the scope, the MYNN-EDMF pairing with
+Grell-Freitas, the PBL pairing rule, the harness copy and the global test case.
+How the export patch is carried and the MMM-physics pin are still proposed.
+These are development plans, not supported capabilities.
 
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
 - Branch: `chempas-a-convect`, from `chempas-a` at `89008ed5`. On 2026-12-15
@@ -141,22 +142,21 @@ gas.
   only in comments.
 - **Active-convection case: the 120-km global real-data run** (Refresh 8,
   [Test cases](#test-cases)).
-
-### Proposed (not yet confirmed)
-
 - **Scope: new Tiedtke and Grell-Freitas.** Kain-Fritsch and original Tiedtke
   stay rejected at initialization, and are not scheduled until a science case
   selects them. Kain-Fritsch keeps its cloud over a lifetime `nca` that spans
   calls, so it would need a restarted operator.
 - **MYNN EDMF with Grell-Freitas shallow: follow the meteorology.** In that
   suite MPAS applies both to θ and qv, so the gases get both, in the shared
-  PBL → CU order. Qualify the pair rather than reject it. This is needed only
-  for C4.
+  PBL → CU order. C4 qualifies the pair rather than rejecting it.
 - **The PBL gate becomes a pairing rule.** Once a scheme's stage passes, gas
   PBL transport may run with it, but only when
   `config_micm_convective_transport` is also on. That rule keeps gases from
   being mixed by the PBL yet left unconvected where the meteorology is
-  convected. This is needed for C3's coupled YSU run.
+  convected. C3 applies it to YSU with new Tiedtke.
+
+### Proposed (not yet confirmed)
+
 - **The new-Tiedtke export patch** is carried like the YSU and MYNN patches:
   - hash-checked under `physics/patches/mmm-physics/`;
   - applied by `apply_mmm_patches.sh`;
