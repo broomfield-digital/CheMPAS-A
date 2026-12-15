@@ -3,20 +3,30 @@
 !     Eu(k) = Mu(k+1) - Mu(k) + Du(k) and Ed(k) = Nd(k) - Nd(k+1) + Dd(k), on hand-built plumes with exact
 !     expected values; rejection of every inconsistent export, with Eu and Ed zero; zeroing of
 !     roundoff-negative entrainment; no downdrafts.
+!   - the held operator: activity of stored, empty, invalid and never-stored columns; cu_gas_apply is
+!     pbl_edmf_column on cu_gas_operator's output, bitwise; the refresh stamp and transport_operator_valid;
+!     finalize, then setup, starts clean.
 program test_cu_gas
 
    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf
-   use mpas_kind_types, only: RKIND
+   use mpas_kind_types, only: RKIND, I8KIND
    use unit_assert, only: check, finish
-   use mpas_atmphys_cu_gas, only: cu_gas_operator
+   use mpas_atmphys_cu_gas, only: cu_gas_operator, cu_gas_cache_setup, cu_gas_cache_store_column, &
+                                  cu_gas_cache_refreshed, cu_gas_begin_step, cu_gas_refresh_time, &
+                                  cu_gas_active, cu_gas_apply, cu_gas_finalize
+   use mpas_atmphys_pbl_edmf, only: pbl_edmf_column
+   use mpas_atmphys_tracer_column, only: transport_operator_valid
 
    implicit none
 
-   integer, parameter :: nz = 10
+   integer, parameter :: nz = 10, nt = 3, nc = 4
+   real(RKIND), parameter :: dt = 60.0_RKIND
    real(RKIND) :: Mu(nz+1,2), Du(nz,2), Nd(nz+1,1), Dd(nz,1), Eu(nz,2), Ed(nz,1)
    real(RKIND) :: Nd0(nz+1,0), Dd0(nz,0), Ed0(nz,0)
    real(RKIND) :: Eu_expected(nz), Ed_expected(nz)
+   real(RKIND) :: m_d(nz), q0(nt,nz), qa(nt,nz), qb(nt,nz)
    logical :: ok
+   integer :: k, nsub
 
    ! ---- hand cases
    call valid_plumes(Mu, Du, Nd, Dd)
@@ -98,6 +108,68 @@ program test_cu_gas
    call valid_plumes(Mu, Du, Nd, Dd)
    Dd(2,1) = 0.25_RKIND
    call expect_rejected('downdraft entrainment below -1e-12*maxval(N) is rejected')
+
+   ! ---- held operator: activity
+   do k = 1, nz
+      m_d(k) = 100.0_RKIND + 10.0_RKIND*k
+      q0(:,k) = [1.0e-9_RKIND*k, 5.0e-8_RKIND*exp(-0.5_RKIND*(k - 2)**2), real(nz + 1 - k, RKIND)*1.0e-10_RKIND]
+   end do
+   call check(.not. cu_gas_active(1), 'before setup no column is active')
+   call cu_gas_cache_setup(nz, nc, 2, 1)
+   call valid_plumes(Mu, Du, Nd, Dd)
+   call cu_gas_cache_store_column(1, Mu, Du, Nd, Dd, ok)
+   call check(ok .and. cu_gas_active(1), 'a stored column with plumes is active')
+   call cu_gas_cache_store_column(2, 0.0_RKIND*Mu, 0.0_RKIND*Du, 0.0_RKIND*Nd, 0.0_RKIND*Dd, ok)
+   call check(ok .and. .not. cu_gas_active(2), 'a stored column without plumes is inactive')
+   call cu_gas_cache_store_column(3, Mu, Du, Nd, Dd, ok)
+   Mu(5,1) = ieee_value(1.0_RKIND, ieee_quiet_nan)
+   call cu_gas_cache_store_column(3, Mu, Du, Nd, Dd, ok)
+   call check(.not. ok .and. .not. cu_gas_active(3), 'an invalid column replaces an active one and is inactive')
+   qa = q0
+   call cu_gas_apply(3, dt, m_d, qa)
+   call check(all(transfer(qa, [0_I8KIND]) == transfer(q0, [0_I8KIND])), 'an invalid column is stored as zero')
+   call check(.not. cu_gas_active(4), 'a column never stored is inactive')
+
+   ! ---- held operator: apply is pbl_edmf_column on cu_gas_operator's output
+   call valid_plumes(Mu, Du, Nd, Dd)
+   call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
+   qb = q0
+   call pbl_edmf_column(dt, m_d, Mu, Eu, Nd, Ed, qb, nsub, ok)
+   call check(ok .and. nsub > 1, 'the stored plumes need more than one substep at this time step')
+   qa = q0
+   call cu_gas_apply(1, dt, m_d, qa)
+   call check(all(transfer(qa, [0_I8KIND]) == transfer(qb, [0_I8KIND])), 'cu_gas_apply is pbl_edmf_column, bitwise')
+
+   ! ---- refresh stamp
+   call check(cu_gas_refresh_time() == -1.0_RKIND, 'never refreshed: refresh time is -1')
+   call cu_gas_cache_refreshed(600.0_RKIND, 1800.0_RKIND)
+   call cu_gas_begin_step(600.0_RKIND)
+   call cu_gas_begin_step(600.0_RKIND)
+   call cu_gas_begin_step(600.0_RKIND)
+   call check(cu_gas_refresh_time() == 600.0_RKIND, 'refreshed at 600 s: three 600-s steps of a 1800-s interval run')
+   call check(transport_operator_valid(0, 3.0_RKIND, 3.0_RKIND), 'default interval: valid in the refresh step')
+   call check(.not. transport_operator_valid(1, 3.0_RKIND, 3.0_RKIND), 'default interval: stale one step later')
+   call check(transport_operator_valid(2, 3.0_RKIND, 9.0_RKIND), '9 s interval: valid two steps after refresh')
+   call check(.not. transport_operator_valid(3, 3.0_RKIND, 9.0_RKIND), '9 s interval: stale three steps after')
+   call check(transport_operator_valid(3, 3.0_RKIND, 10.0_RKIND), '10 s interval: valid three steps after refresh')
+   call check(.not. transport_operator_valid(4, 3.0_RKIND, 10.0_RKIND), '10 s interval: stale four steps after')
+   call check(.not. transport_operator_valid(-1, 3.0_RKIND, 9.0_RKIND), 'never refreshed: not valid')
+
+   ! ---- finalize, then setup without downdrafts, starts clean
+   call cu_gas_finalize()
+   call check(.not. cu_gas_active(1) .and. cu_gas_refresh_time() == -1.0_RKIND, 'finalize clears the cache and stamp')
+   call cu_gas_cache_setup(nz, 2, 2, 0)
+   call check(.not. cu_gas_active(1) .and. .not. cu_gas_active(2), 'a new cache starts inactive')
+   call cu_gas_cache_store_column(2, Mu, Du, Nd0, Dd0, ok)
+   call check(ok .and. cu_gas_active(2) .and. .not. cu_gas_active(1), 'ndown = 0: a stored column is active')
+   call cu_gas_operator(Mu, Du, Nd0, Dd0, Eu, Ed0, ok)
+   qb = q0
+   call pbl_edmf_column(dt, m_d, Mu, Eu, Nd0, Ed0, qb, nsub, ok)
+   qa = q0
+   call cu_gas_apply(2, dt, m_d, qa)
+   call check(ok .and. all(transfer(qa, [0_I8KIND]) == transfer(qb, [0_I8KIND])), &
+              'ndown = 0: cu_gas_apply is pbl_edmf_column, bitwise')
+   call cu_gas_finalize()
 
    call finish('test_cu_gas')
 

@@ -1,14 +1,17 @@
 ! Test double for the convective gas process: active in cells 1 and 2. Species 1
 ! moves all of layer 2 into layer 3 (conservative); species 2 doubles its top
-! layer (a deliberate source, so the budget increment is nonzero).
+! layer (a deliberate source, so the budget increment is nonzero). Its held
+! operator was refreshed at 600 s; cu_double_begin_steps counts the checks.
  module mpas_atmphys_cu_gas
  use mpas_kind_types,only: RKIND
  use mpas_derived_types,only: block_type
 
  implicit none
  private
- public:: cu_gas_init,cu_gas_enabled,cu_gas_active,cu_gas_apply,cu_gas_finalize,cu_double_active
+ public:: cu_gas_init,cu_gas_enabled,cu_gas_active,cu_gas_apply,cu_gas_finalize, &
+         cu_gas_begin_step,cu_gas_refresh_time,cu_double_active,cu_double_begin_steps
  logical,save:: cu_double_active = .true.   ! .false.: no column is active (an all-inactive rank)
+ integer,save:: cu_double_begin_steps = 0
 
  contains
 
@@ -34,6 +37,15 @@
  q(1,2) = 0._RKIND
  q(2,3) = 2._RKIND*q(2,3)
  end subroutine cu_gas_apply
+
+ subroutine cu_gas_begin_step(dt)
+ real(kind=RKIND),intent(in):: dt
+ cu_double_begin_steps = cu_double_begin_steps + 1
+ end subroutine cu_gas_begin_step
+
+ real(kind=RKIND) function cu_gas_refresh_time()
+ cu_gas_refresh_time = 600._RKIND
+ end function cu_gas_refresh_time
 
  subroutine cu_gas_finalize
  end subroutine cu_gas_finalize

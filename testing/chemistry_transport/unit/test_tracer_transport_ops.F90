@@ -10,7 +10,7 @@ program test_tracer_transport_ops
    use unit_assert, only: check, finish
    use mpas_atmphys_tracer_transport
    use mpas_atmphys_pbl_gas, only: pbl_double_active
-   use mpas_atmphys_cu_gas, only: cu_double_active
+   use mpas_atmphys_cu_gas, only: cu_double_active, cu_double_begin_steps
 
    implicit none
 
@@ -81,7 +81,10 @@ program test_tracer_transport_ops
    call check(abs(b%increment) <= 1.0e-12_RKIND*b%mass_before .and. b%dt_applied == dt, 'PBL budget: no increment, dt recorded')
    b = tracer_transport_budget(TRANSPORT_CU, 1)
    call check(b%active_columns == 2 .and. b%residual <= 1.0e-12_RKIND, 'CU budget species 1: conservative')
+   call check(cu_double_begin_steps == 1, 'assembly checks the held CU operator once')
+   call check(b%refresh_time == 600.0_RKIND, 'CU budget species 1 records the CU refresh time')
    b = tracer_transport_budget(TRANSPORT_CU, 2)
+   call check(b%refresh_time == 600.0_RKIND, 'CU budget species 2 records the CU refresh time')
    ! doubling the top layer adds area*m_d(3)*q1(3) in cells 1 (area 1) and 2 (area 2): 150*3e-9*(1+2)
    call check(abs(b%increment - 1.35e-6_RKIND) <= 1.0e-12_RKIND*1.35e-6_RKIND, 'CU budget species 2: source is measured')
    ! per column: added 150*3e-9 over an initial 100*q(1) + 160*q(2) + 150*q(3) = 1.23e-6 in both cells
