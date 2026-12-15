@@ -768,7 +768,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
 - Files: `physics/mpas_atmphys_cu_gas.F`, `unit/test_cu_gas.F90`,
   `unit/test_cu_ntiedtke_export.F90`.
 - Produces
-  `pure subroutine cu_gas_ntiedtke_plumes(mfu,mfd,du,dd,qtu,qtd,qv,Mu,Du,Nd,Dd,nclosed,ok)`:
+  `pure subroutine cu_gas_ntiedtke_plumes(mfu,mfd,detru,detrd,qtu,qtd,qv,Mu,Du,Nd,Dd,nclosed,ok)`:
   the first six arguments are one column of the wrapper's arrays, `qv(nz)` is
   the environment's vapor mixing ratio, the outputs are `Mu(nz+1,1)`,
   `Du(nz,1)`, `Nd(nz+1,1)` and `Dd(nz,1)` in dry air, and `nclosed` counts
@@ -781,7 +781,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
 
   ```text
   moist faces        Mm(1) = 0, Mm(k+1) = mfu(k);    Nm(1) = 0, Nm(k+1) = -mfd(k)
-  moist detrainment  Dum(k) = du(k);    Ddm(1) = Nm(2), Ddm(k) = dd(k-1) for k = 2..nz
+  moist detrainment  Dum(k) = detru(k);    Ddm(1) = Nm(2), Ddm(k) = detrd(k-1) for k = 2..nz
   the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
                      nclosed counts the layers raised by more than 1e-12 times the column's largest flux
   moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
@@ -797,9 +797,9 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   water a plume loses or gains between two faces appears as entrainment or
   detrainment of that size, never as a negative rate.
 - `ok` is false, and the outputs are zero, unless: the seven inputs have one
-  size and the outputs match it; `mfu`, `mfd`, `du`, `dd` and `qv` are
-  finite; `mfu >= 0`, `mfd <= 0`, `du >= 0`, `dd >= 0`, `qv >= 0`;
-  `mfu(nz) = mfd(nz) = dd(nz) = 0`; and `qtu` (`qtd`) is finite and in
+  size and the outputs match it; `mfu`, `mfd`, `detru`, `detrd` and `qv` are
+  finite; `mfu >= 0`, `mfd <= 0`, `detru >= 0`, `detrd >= 0`, `qv >= 0`;
+  `mfu(nz) = mfd(nz) = detrd(nz) = 0`; and `qtu` (`qtd`) is finite and in
   `[0, 1)` wherever `mfu > 0` (`mfd < 0`). A humidity is read only on a face
   with flux, behind `ieee_is_finite`.
 - Tests:
@@ -829,7 +829,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   `mpas_atmphys_cu_gas`, `unit/test_cu_gas.F90`, `check_transport_budget.py`
   with its self-test, `check_realized_increment.py` with its self-test.
 - Produces, in `mpas_atmphys_cu_gas`:
-  - `cu_gas_cache_store_ntiedtke_column(iCell,ktype,mfu,mfd,du,dd,qtu,qtd,qv,ok)`:
+  - `cu_gas_cache_store_ntiedtke_column(iCell,ktype,mfu,mfd,detru,detrd,qtu,qtd,qv,ok)`:
     the adapter, then `cu_gas_cache_store_column`; it also counts the
     column's type and its `nclosed`.
   - `cu_gas_cache_store_column` rejects shapes that do not match the cache's
@@ -925,7 +925,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
     each rank appends to `cu_capture.NNNN.bin` (unformatted stream; the build
     is big-endian): a header `int32 ordinal, nz, ncolumns` and `real64 time`,
     then per column with `ktype /= 0`: `int32 iCell, ktype` and `real64`
-    `mfu, mfd, du, dd, qtu, qtd, qv, m_d` (`nz` each) and the interface
+    `mfu, mfd, detru, detrd, qtu, qtd, qv, m_d` (`nz` each) and the interface
     pressure (`nz+1`). `m_d` and the pressure come from `rho_p`, `qv_p`,
     `dz_p` and `pres2_hyd_p`.
 - Verify:
@@ -964,7 +964,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   downdraft flux at the lowest half level, the shallow median, the mid-level
   column with the largest cloud-base flux, and the largest closure if any.
   Format: a comment line; `nz nt nsub ktype`; `dt`; `m_d`; the interface
-  pressure; `mfu`, `mfd`, `du`, `dd`, `qtu`, `qtd`, `qv`; `q0` rows; reference
+  pressure; `mfu`, `mfd`, `detru`, `detrd`, `qtu`, `qtd`, `qv`; `q0` rows; reference
   rows. Species as in `plume_*.txt`.
 - Tests (`test_cu_ntiedtke_column`), per fixture, through
   `cu_gas_cache_store_ntiedtke_column` and `cu_gas_apply`: the type's census
