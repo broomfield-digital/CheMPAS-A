@@ -1,13 +1,16 @@
 # Implementation plan: convective transport of MICM tracers
 
-Status: planned; there is no convective transport code yet. The plan was
+Status: in progress. C2, the harness, the column kernel and the held operator,
+landed on 2026-12-15 with no scheme connected (convective gas transport stays
+disabled); see [Work and tracking](#work-and-tracking). The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
 records what changed since the original audit of 2026-10-18. Of its
 [decisions](#decisions-in-this-refresh), the user confirmed six on
 2026-12-15: the scheme order, the scope, the MYNN-EDMF pairing with
 Grell-Freitas, the PBL pairing rule, the harness copy and the global test case.
-How the export patch is carried and the MMM-physics pin are still proposed.
+How the export patch is carried, the MMM-physics pin and the gas downdraft's
+starting air are still proposed.
 These are development plans, not supported capabilities.
 
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
@@ -93,7 +96,14 @@ gas.
      substepping, which changes the transport. It skips mid-level convection
      (`kctype = 3`), which the scheme does apply to heat and moisture. It also
      mixes scavenging into the transport. With scavenging off and `zmfs = 1`,
-     it is an independent reference for the column tests.
+     it is an independent check, but not of the same discretization (C2
+     review, 2026-12-15). Its updraft detrains the concentration that enters
+     a layer, not the mixed one. Its downdraft starts at `kdtop` as
+     `0.1*zcu + 0.9*pcen`, where ours starts from the environment. It
+     compensates the net flux `pmfu + pmfd` with the half-level value, not
+     upwind per plume. It therefore agrees with our operator to
+     discretization error, not roundoff, and C3 sets the cross-check
+     tolerance from these differences.
 7. **Prior art for Grell-Freitas.** WRF-Chem's `phys/module_cu_gf_ctrans.F`
    (`ctrans_gf`) transports chemistry in the GSL Grell-Freitas lineage
    (`module_cu_gf_deep.F`). MPAS's `module_cu_gf.mpas.F` is an older port, so
@@ -166,6 +176,14 @@ gas.
 - **The MMM-physics pin stays.** `NCAR/MMM-physics` main has moved past it (YSU
   top-down mixing fixes, 2026-05). A pin bump would need the YSU and MYNN
   patches regenerated, and it is outside this plan.
+- **Gas downdrafts start from environmental air** (raised by the C2 review).
+  C2's operator roots a downdraft in its start layer with the layer's own
+  gases, as MYNN's downdrafts are. Tiedtke's heat and moisture downdraft
+  starts from a 50/50 mix of updraft and environmental air, and `cuctracer`
+  from 10/90. Proposed: keep environmental roots for C3 and measure the
+  difference on captured 120-km operators. Carrying updraft air into the
+  downdraft would add an updraft-to-downdraft transfer to the
+  `(Mu, Du, Nd, Dd)` interface, which is cheap to change before C3 calls it.
 
 ## Findings
 
@@ -288,11 +306,25 @@ Requirements kept from the original plan:
 - [x] C1: shared foundation, from `chempas-a` (PR #43, `9c7c0a3c`), merged here
   as `c59bb862` (2026-12-15).
 - [x] Refresh this plan after the merge (2026-12-15).
-- [ ] C2: harness and kernel ([C2 plan](#c2-plan-harness-and-kernel)).
+- [x] C2: harness and kernel ([C2 plan](#c2-plan-harness-and-kernel)),
+  2026-12-15, commits `5472058a..210d2411`.
   - Copy the harness ([Decisions](#decisions-in-this-refresh)).
   - Wire `pbl_edmf_column` behind the convective adapter interface.
   - Column references and unit tests at the frozen thresholds.
   - No scheme is connected yet, and the stub stays disabled.
+  - Evidence (GCC, Orion): Fortran unit suite 14 of 14, including
+    `test_cu_gas` (42 checks) and `test_cu_gas_column` (41); Python self-tests
+    5 of 5; realized increments `CHEMPAS_RI_SET=cu` 7 of 7 and, with the same
+    model, `pbl` 36 of 36. Runs in
+    `~/Data/CheMPAS-A/c2-dev/realized-{cu,pbl}`.
+  - Carried into C3 from the C2 review: reject export shapes that do not
+    match faces, layers and the cache's plume counts; compute a column's
+    activity only from a valid export (a NaN export may trap in DEBUG
+    builds); detect a column the adapter did not store at a refresh; name
+    `m_d <= 0` in the apply failure message; add tests for a one-layer
+    shifted export, downdraft rejection near the tolerance, a per-plume
+    tolerance and thin upper layers; stop `check_realized_increment.py`
+    overwriting an earlier report.
 - [ ] C3: new Tiedtke ([Scheme stages](#scheme-stages)).
   - `config_micm_convective_transport`, capability table, capture, stamp and
     age check.
