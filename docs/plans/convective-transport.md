@@ -583,7 +583,8 @@ scheme offline on four synthetic columns (source kept in
 - **No plume water in Fowler's export.** The
   [moist-to-dry rule](#column-operator) needs the plume's vapor and
   condensate on each face. The patch therefore adds three arrays to hers
-  (Task 2). The user confirmed this addition on 2026-12-15.
+  (Task 2). The user confirmed this addition on 2026-12-15. They are
+  specific contents (kg per kg of moist air), as the scheme holds them.
 - **Layer mass.** The scheme's pressure layers are built from
   `rho_p = zz*rho_zz*(1+qv)`, so its layer mass is `m_d*(1+qv)` exactly.
 - **The 120-km inputs are not usable as they are.** The init file is single
@@ -771,9 +772,12 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   the first six arguments are one column of the wrapper's arrays, `qv(nz)` is
   the environment's vapor mixing ratio, the outputs are `Mu(nz+1,1)`,
   `Du(nz,1)`, `Nd(nz+1,1)` and `Dd(nz,1)` in dry air, and `nclosed` counts
-  the layers the scheme's rule had to close. Humidities are taken as the
-  mixing ratios MPAS passes to the scheme, so a layer's dry fraction is
-  exactly `m_d` over the scheme's layer mass.
+  the layers the scheme's rule had to close. `qv` is the mixing ratio MPAS
+  passes to the scheme, so the environment's dry fraction `1/(1+qv)` is
+  exactly `m_d` over the scheme's layer mass. The plume water `qtu` and `qtd`
+  is specific, in kg per kg of moist air: the scheme works in specific
+  humidity (`zqp1 = pqv/(1+pqv)`), so a plume's dry fraction is `1 - qt`.
+  (Task 2 found this; the plan first took all three as mixing ratios.)
 
   ```text
   moist faces        Mm(1) = 0, Mm(k+1) = mfu(k);    Nm(1) = 0, Nm(k+1) = -mfd(k)
@@ -781,7 +785,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
                      nclosed counts the layers raised by more than 1e-12 times the column's largest flux
   moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
-  dry fractions      fu(k+1) = 1/(1+qtu(k)), fd(k+1) = 1/(1+qtd(k)) on faces with flux, 1 elsewhere;    fe(k) = 1/(1+qv(k))
+  dry fractions      fu(k+1) = 1 - qtu(k), fd(k+1) = 1 - qtd(k) on faces with flux, 1 elsewhere;    fe(k) = 1/(1+qv(k))
   dry faces          Mu(k) = fu(k)*Mm(k);    Nd(k) = fd(k)*Nm(k)
   detrained air      fuo(k) = fu(k+1) where Mm(k+1) > 0, else fu(k);    fdo(k) = fd(k) where Nm(k) > 0, else fd(k+1)
   dry detrainment    Du(k) = fuo(k)*Dum(k) + max(0, fe(k)*Eum(k) - fuo(k)*Dum(k) - (Mu(k+1) - Mu(k)))
@@ -803,8 +807,9 @@ Nothing in `src/` changes, so the model built here is the stage's base.
     layer 4, detraining in layers 3 to 5; downdraft from the top face of
     layer 3 to the top face of layer 1): exact `Mu`, `Du`, `Nd`, `Dd`, with
     `Dd(1) = Nd(2)` and `nclosed = 0`; then `cu_gas_operator` accepts it;
-  - with `qtu = qtd = qv = 0.02` everywhere, every output is the dry result
-    divided by 1.02 within `1e-15` relative;
+  - with `qv = 0.02` and `qtu = qtd = 0.02/1.02` everywhere (one humidity in
+    both conventions), every output is the dry result divided by 1.02 within
+    `1e-15` relative;
   - a plume that dries upward in a layer with `Eum = 0`, and one that
     moistens: `Du` as the rule gives, and both rates nonnegative;
   - a downdraft ending at the lowest half level with too little exported
@@ -983,7 +988,8 @@ Nothing in `src/` changes, so the model built here is the stage's base.
     downdraft from the environment or from a mix `a*updraft + (1-a)*env`;
     compensate a downdraft upwind or with the layer above; dry or the
     scheme's moist coordinates; the dry fractions of Task 3, none,
-    environment only, or `1 - q`.
+    environment only, or the plume water misread as a mixing ratio
+    (`1/(1+qt)`).
   - `columns/make_ntiedtke_fixtures.py`: each fixture also carries a step
     `dt_x` with a Courant number of at most 0.5, so that our kernel does not
     substep and `cuctracer` does not scale the fluxes, and at that step the
@@ -1009,7 +1015,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   - moist to dry: `|fu*(1+qv) - 1|` on faces (the departure from the
     scheme's own exchange), the reconciled entrainment and detrainment over
     the column's largest flux, and the tendency difference against no
-    conversion, the environment-only form and the `1 - q` form.
+    conversion, the environment-only form and the mixing-ratio misreading.
 
   The humidity terms are expected below 1 percent. A larger value is a
   finding to report before Task 9.
