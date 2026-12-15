@@ -288,7 +288,7 @@ Requirements kept from the original plan:
 - [x] C1: shared foundation, from `chempas-a` (PR #43, `9c7c0a3c`), merged here
   as `c59bb862` (2026-12-15).
 - [x] Refresh this plan after the merge (2026-12-15).
-- [ ] C2: harness and kernel.
+- [ ] C2: harness and kernel ([C2 plan](#c2-plan-harness-and-kernel)).
   - Copy the harness ([Decisions](#decisions-in-this-refresh)).
   - Wire `pbl_edmf_column` behind the convective adapter interface.
   - Column references and unit tests at the frozen thresholds.
@@ -308,6 +308,198 @@ Requirements kept from the original plan:
 Deferred: Kain-Fritsch, original Tiedtke, Clang/Flang, OpenMP threading, a
 bump of the MMM-physics pin, and scavenging and wet deposition (with emissions
 and aerosols, as separate efforts).
+
+## C2 plan: harness and kernel
+
+Goal: a convective gas operator that is complete apart from its scheme. It
+converts exported plume fluxes and detrainment into a held, stamped,
+age-checked operator, and applies it with `pbl_edmf_column`. It is proven
+against exact references and realized once in the model, through a test
+double. No scheme is connected: `cu_gas_init` still never enables transport,
+and production results are unchanged.
+
+Constraints for every task:
+
+- Convention: MPAS k = 1 at the ground, and face k is the lower interface of
+  layer k.
+- Units: fluxes are dry air [kg m-2 s-1], gases are kg/kg of dry air, and `m_d`
+  is `zz*rho_zz*dz`.
+- Fortran style follows `chempas-a`: comments refer to no plan document and no
+  harness file.
+- The thresholds are the frozen ones in `check_budget.py`.
+- Never clip a species or floor a zero species.
+- Unit tests run with `testing/chemistry_transport/unit/run_unit_tests.sh`
+  (gfortran with `-fcheck=all`), in the environment of
+  `~/Data/CheMPAS-A/p1-dev/smoke-60s-p1-final/environment.sh`.
+
+Review focus (failure modes no scheme exercises yet):
+
+1. **Off-by-one alignment of an exported operator.** Detrainment in a layer
+   with no flux through either face must be rejected (Task 2).
+2. **Plumes rooted above the ground.** Deep convection rooted at cloud base,
+   and mid-level convection, must be transported correctly (Task 4, cases
+   `deep` and `midlevel`).
+3. **Large Courant numbers in thin upper layers.** These need many substeps,
+   and an implausible operator must be rejected (Task 4 `courant`; Task 3
+   rejection).
+4. **Roundoff-negative entrainment from continuity.** It is zeroed within
+   `1e-12` of the plume's largest flux; anything larger is rejected (Task 2).
+5. **A stale operator.** A missed refresh must stop the model (Task 3 validity
+   checks).
+
+### Task 1: harness
+
+- Files:
+  - Copy `testing/chemistry_transport/` from `origin/chempas-a-pbl-complete`,
+    without `results/`.
+  - Add `.gitignore` entries: `!testing/chemistry_transport/columns/diffusion_*.txt`
+    now, and `plume_*.txt` in Task 4.
+- Verify, before any change:
+  - `run_unit_tests.sh` passes every test;
+  - the Python self-tests `test_check_*.py` pass.
+- Commit: `testing: copy the chemistry transport harness from
+  chempas-a-pbl-complete (#41)`.
+
+### Task 2: operator from plume fluxes and detrainment
+
+- Files: `physics/mpas_atmphys_cu_gas.F` and
+  `testing/chemistry_transport/unit/test_cu_gas.F90`.
+- Produces
+  `pure subroutine cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)`, which works per
+  plume:
+  - `Mu(nz+1,nup)` is the updraft flux, ≥ 0, on faces, and `Du(nz,nup)` its
+    detrainment, ≥ 0;
+  - `Nd(nz+1,ndown)` is the downward flux, ≥ 0, and `Dd(nz,ndown)` its
+    detrainment; `ndown` may be 0;
+  - `Eu(k) = Mu(k+1) - Mu(k) + Du(k)` and `Ed(k) = Nd(k) - Nd(k+1) + Dd(k)`.
+- `ok` is false, and `Eu` and `Ed` are zero, unless all of the following hold:
+  - every value is finite;
+  - `M`, `N` and `D` are ≥ 0;
+  - faces 1 and `nz+1` carry no flux;
+  - there is no detrainment in a layer with no flux through either face;
+  - every `E` ≥ `-1e-12*maxval(` that plume's flux `)`.
+
+  Values in `[-tol, 0)` become 0.
+- Tests:
+  - hand cases with exact expected `E`: an updraft rooted in layer 3 that
+    detrains over layers 6–8, and a downdraft from layer 5 that ends in layer
+    1;
+  - each rejection above;
+  - zeroing of roundoff-negative entrainment;
+  - `ndown = 0`.
+- Commit: `physics: convective gas operator from plume fluxes and detrainment
+  (#41)`.
+
+### Task 3: held operator
+
+- Files:
+  - `physics/mpas_atmphys_cu_gas.F`;
+  - `physics/mpas_atmphys_tracer_column.F`;
+  - `physics/mpas_atmphys_pbl_gas.F` (delegation only);
+  - `physics/mpas_atmphys_tracer_transport.F`;
+  - `physics/Makefile`;
+  - the harness double `unit/doubles/test_tracer_transport_ops/mpas_atmphys_cu_gas.F90`;
+  - `unit/test_cu_gas.F90`.
+- Produces:
+  - `pure logical function transport_operator_valid(age, dt, interval)` in
+    `mpas_atmphys_tracer_column`, with the body of `pbl_gas_operator_valid`.
+    The PBL function returns it, bitwise the same.
+  - In `mpas_atmphys_cu_gas`:
+    - `cu_gas_cache_setup(nlevels, ncells, nup, ndown)`;
+    - `cu_gas_cache_store_column(iCell, Mu, Du, Nd, Dd, ok)`, which stores
+      `cu_gas_operator`'s result. The column is active when `ok` and any flux
+      is > 0, and is otherwise stored as zero and inactive.
+    - `cu_gas_cache_refreshed(time_s, interval_s)`, `cu_gas_begin_step(dt)`
+      (fatal if never refreshed or stale), and `real cu_gas_refresh_time()`.
+    - `cu_gas_active(iCell)`, true only for a stored active column.
+    - `cu_gas_apply(iCell, dt, m_d, q)`, which calls `pbl_edmf_column` and is
+      fatal if it is not `ok`.
+    - `cu_gas_finalize`, which also resets the cache and the stamp.
+    - `cu_gas_enabled()` stays false: `cu_gas_init` does not change in C2.
+- The shared driver calls `cu_gas_begin_step(dt)` when convection is enabled,
+  and records `cu_gas_refresh_time()` in the CU budgets. The Makefile adds
+  `mpas_atmphys_pbl_edmf.o` and `mpas_atmphys_utilities.o` to
+  `mpas_atmphys_cu_gas.o`'s dependencies.
+- Tests:
+  - activity of stored, zero, invalid and never-stored columns;
+  - `cu_gas_apply` equals `pbl_edmf_column` on `cu_gas_operator`'s output,
+    bitwise;
+  - `transport_operator_valid`, with the seven cases from `test_pbl_gas`;
+  - finalize then setup starts clean;
+  - `test_pbl_gas`, `test_tracer_transport_ops` and
+    `test_tracer_transport_stubs` still pass.
+- Commit: `physics: held convective gas operator with refresh stamp (#41)`.
+
+### Task 4: exact column references
+
+- Files:
+  - `columns/make_plume_fixtures.py`;
+  - `columns/plume_*.txt`;
+  - `unit/test_cu_gas_column.F90`;
+  - the `.gitignore` entry.
+- The reference works in exact `Fraction` arithmetic. It applies `nsub`
+  explicit substeps of `dt/nsub` in the layer-budget form:
+
+  `m_d(k) dq(k)/dt = Σ[D c(k) − E q(k)] − (Mtot(k) + Ntot(k+1)) q(k) + Mtot(k+1) q(k+1) + Ntot(k) q(k−1)`
+
+  - `E` comes from continuity on the exported `D`, and the plume
+    concentrations are rebuilt at every substep.
+  - `nsub = max(1, ceil(courant))`, where
+    `courant = dt*max((ΣEu + Mtot(1:nz) + ΣEd + Ntot(2:nz+1))/m_d)`. Cases
+    with `courant` within `1e-6` of an integer are rejected.
+- File format:
+  - a comment line;
+  - `nz nt nup ndown nsub`;
+  - `dt`;
+  - `m_d`;
+  - `Mu` and `Du` rows, then `Nd` and `Dd` rows;
+  - `q0` rows, then reference rows.
+- Cases:
+  - `deep`: rooted in layer 3, detraining aloft, with subsidence;
+  - `updown`: an updraft and a downdraft reaching layer 1;
+  - `midlevel`: rooted in layer 5, with nonuniform `m_d`;
+  - `courant`: `nsub` ≥ 5;
+  - `twoplumes`: deep and shallow.
+- Species: a bottom pulse, a pulse aloft, a gradient, a uniform profile and a
+  zero profile.
+- Tests:
+  - per fixture, `nsub` matches, and the results agree within
+    `1e-13·max|q0 row|`;
+  - mass residual ≤ `1e-12` per call and ≤ `1e-10` over 1,000 calls;
+  - the uniform profile within `atol 1e-20`, `rtol 1e-12`;
+  - the zero species exactly zero;
+  - the nonnegativity floor;
+  - invariance to species order, bitwise.
+- Commit: `testing: exact column references for the convective gas operator
+  (#41)`.
+
+### Task 5: realized increment through the convective leg
+
+- Files:
+  - `model_doubles/mpas_atmphys_cu_gas.F`;
+  - `check_realized_increment.sh`;
+  - `check_realized_increment.py`.
+- The double takes its mode from `CHEMPAS_TEST_CU_GAS`:
+  - `source`: `q += dt*S1*n*(1 + 0.5*cos(k))`, with `S1 = 2e-13`;
+  - `plume`: one updraft with flux `M0 = 0.05` on faces 2–10, rooted in layer
+    1 and detraining all of it in layer 10, applied with `pbl_edmf_column`;
+  - anything else: off.
+
+  It provides the whole production interface from Task 3.
+- The checker takes `--cu-mode {source,plume,off}`. It predicts the result
+  independently, with numpy explicit substeps in layer-budget form, and
+  composes `CU(PBL(q))` with the PBL double.
+- New cases, in the rest regime:
+  - `mono`, `ordinary` and `mono_chem3`, each with CU `source` and with CU
+    `plume`;
+  - `mono` with PBL `diffusion` and CU `plume` together. There the checker
+    also reports the error of the reversed order, `PBL(CU(q))`, which must
+    exceed the tolerance.
+- `CHEMPAS_RI_SET={pbl,cu,all}` (default `all`) selects the cases.
+- Verify: `CHEMPAS_RI_SET=cu check_realized_increment.sh <baseline> <new run root>`
+  prints PASS, using the baseline
+  `~/Data/CheMPAS-A/baselines/supercell_lnox/20261107T201901Z-2c6ff111`.
+- Commit: `testing: realized-increment proof for the convective gas leg (#41)`.
 
 ## Verification and completion criteria
 
