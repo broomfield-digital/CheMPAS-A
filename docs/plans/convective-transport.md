@@ -5,12 +5,12 @@ landed on 2026-12-15 with no scheme connected (convective gas transport stays
 disabled); see [Work and tracking](#work-and-tracking). The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
-records what changed since the original audit of 2026-10-18. Of its
-[decisions](#decisions-in-this-refresh), the user confirmed seven on
+records what changed since the original audit of 2026-10-18. The user
+confirmed all nine of its [decisions](#decisions-in-this-refresh) on
 2026-12-15: the scheme order, the scope, the MYNN-EDMF pairing with
-Grell-Freitas, the PBL pairing rule, the harness copy, the global test case
-and the gas downdraft's starting air. How the export patch is carried and the
-MMM-physics pin are still proposed.
+Grell-Freitas, the PBL pairing rule, the harness copy, the global test case,
+the gas downdraft's starting air, how the export patch is carried and the
+MMM-physics pin.
 These are development plans, not supported capabilities.
 
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
@@ -171,9 +171,6 @@ gas.
   air, and `cuctracer` from 10/90. C3 measures the difference on captured
   120-km operators. Carrying updraft air into the downdraft would add an
   updraft-to-downdraft transfer to the `(Mu, Du, Nd, Dd)` interface.
-
-### Proposed (not yet confirmed)
-
 - **The new-Tiedtke export patch** is carried like the YSU and MYNN patches:
   - hash-checked under `physics/patches/mmm-physics/`;
   - applied by `apply_mmm_patches.sh`;
