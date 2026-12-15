@@ -28,7 +28,8 @@ PY
 stage() {
     # stage CASE INIT MODEL DURATION KEY=VALUE...  namelist options: pbl, sfclayer, transport
     # (default leaves config_micm_pbl_transport unset), pblmix, pbl_interval, mynn_edmf, mynn_edmf_dd,
-    # mynn_edmf_output, budget (config_micm_transport_budget), convection, chemistry_interval,
+    # mynn_edmf_output, budget (config_micm_transport_budget), convection, cu_transport
+    # (config_micm_convective_transport; unset unless given), chemistry_interval,
     # mechanism=PATH (a MICM file instead of the inert one), j_no2_max (default 0, as inert),
     # lnox_source_rate (default 0: lightning off); ranks=N runs
     # on N ranks (run_model) with supercell.graph.info.part.N from $CHEMPAS_PARTITIONS (default
@@ -89,6 +90,8 @@ if 'budget' in options:
     setopt('config_micm_transport_budget', options['budget'], 'physics')
 if 'convection' in options:
     setopt('config_convection_scheme', f"'{options['convection']}'", 'physics')
+if 'cu_transport' in options:
+    setopt('config_micm_convective_transport', options['cu_transport'], 'physics')
 if 'chemistry_interval' in options:
     setopt('config_chemistry_interval', options['chemistry_interval'], 'chemistry')
 if 'restart_from' in options:

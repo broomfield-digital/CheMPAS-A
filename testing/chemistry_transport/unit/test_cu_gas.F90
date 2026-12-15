@@ -22,15 +22,20 @@
 !     column of each type and one closed layer, kept until the next refresh and cleared by finalize; an export
 !     with the updraft's detrainment one layer up, closed by the adapter and then rejected by the store; exports
 !     that do not match the cache, and a NaN export, stored as invalid and inactive.
+!   - cu_gas_capability: convection off is supported at any interval and thread count; new Tiedtke is supported
+!     at the default interval with one thread; Grell-Freitas is not qualified yet; any other scheme has no
+!     adapter; an active scheme at a nondefault interval or with two threads is rejected, the scheme named
+!     before the interval and the interval before the threads. Without initialization transport is not enabled.
 program test_cu_gas
 
    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, ieee_negative_inf
-   use mpas_kind_types, only: RKIND, I8KIND
+   use mpas_kind_types, only: RKIND, I8KIND, StrKIND
    use unit_assert, only: check, finish
    use mpas_atmphys_cu_gas, only: cu_gas_operator, cu_gas_cache_setup, cu_gas_cache_store_column, &
                                   cu_gas_cache_refreshed, cu_gas_begin_step, cu_gas_refresh_time, &
                                   cu_gas_active, cu_gas_apply, cu_gas_finalize, cu_gas_ntiedtke_plumes, &
-                                  cu_gas_cache_store_ntiedtke_column, cu_gas_cache_complete, cu_gas_census
+                                  cu_gas_cache_store_ntiedtke_column, cu_gas_cache_complete, cu_gas_census, &
+                                  cu_gas_capability, cu_gas_enabled
    use mpas_atmphys_pbl_edmf, only: pbl_edmf_column
    use mpas_atmphys_tracer_column, only: transport_operator_valid, relative_mass_residual
 
@@ -70,6 +75,10 @@ program test_cu_gas
                                                 'downdraft flux', 'downdraft detrainment']
    logical :: interior
    integer :: counts(5), field, s, n
+
+   ! capability
+   logical :: supported
+   character(len=StrKIND) :: reason
 
    ! ---- hand cases
    call valid_plumes(Mu, Du, Nd, Dd)
@@ -601,6 +610,39 @@ program test_cu_gas
    call check(.not. ok .and. .not. cu_gas_active(1), 'new Tiedtke: a cache without downdrafts rejects the column')
    call cu_gas_finalize()
 
+   ! ---- capability: one case for each row of the table, then the interval and thread rules
+   call check(.not. cu_gas_enabled(), 'without initialization convective gas transport is not enabled')
+   call capability('off', 'none', 1)
+   call check(supported .and. len_trim(reason) == 0, 'convection off is supported (and transports nothing)')
+   call capability('cu_ntiedtke', 'none', 1)
+   call check(supported .and. len_trim(reason) == 0, 'new Tiedtke at the default interval, one thread, is supported')
+   call capability('cu_grell_freitas', 'none', 1)
+   call check(.not. supported .and. index(reason, 'not qualified yet for this convection scheme') > 0, &
+              'Grell-Freitas is rejected: not qualified yet')
+   call capability('cu_kain_fritsch', 'none', 1)
+   call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
+              'Kain-Fritsch is rejected: no adapter')
+   call capability('cu_tiedtke', 'none', 1)
+   call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
+              'original Tiedtke is rejected: no adapter')
+   call capability('cu_other', 'none', 1)
+   call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
+              'an unknown convection scheme is rejected: no adapter')
+   call capability('cu_ntiedtke', '00:30:00', 1)
+   call check(.not. supported .and. index(reason, 'config_conv_interval = ''none''') > 0, &
+              'new Tiedtke at a nondefault convection interval is rejected: not qualified yet')
+   call capability('cu_ntiedtke', 'none', 2)
+   call check(.not. supported .and. index(reason, 'OpenMP') > 0, 'new Tiedtke with two OpenMP threads is rejected')
+   call capability('cu_ntiedtke', '00:30:00', 2)
+   call check(.not. supported .and. index(reason, 'config_conv_interval') > 0 .and. index(reason, 'OpenMP') == 0, &
+              'new Tiedtke at a nondefault interval with two threads: the interval is named first')
+   call capability('cu_grell_freitas', '00:30:00', 2)
+   call check(.not. supported .and. index(reason, 'not qualified yet for this convection scheme') > 0 .and. &
+              index(reason, 'config_conv_interval') == 0 .and. index(reason, 'OpenMP') == 0, &
+              'Grell-Freitas at a nondefault interval with two threads: the scheme is named first')
+   call capability('off', '00:30:00', 2)
+   call check(supported .and. len_trim(reason) == 0, 'convection off at a nondefault interval with two threads is supported')
+
    call finish('test_cu_gas')
 
 contains
@@ -707,6 +749,15 @@ contains
       call adapt()
       call check(rejected(), name)
    end subroutine expect_adapter_rejected
+
+   ! cu_gas_capability, with a reason that it must overwrite (cleared when supported)
+   subroutine capability(convection_scheme, conv_interval, nthreads)
+      character(len=*), intent(in) :: convection_scheme, conv_interval
+      integer, intent(in) :: nthreads
+
+      reason = 'not set'
+      call cu_gas_capability(convection_scheme, conv_interval, nthreads, supported, reason)
+   end subroutine capability
 
    ! x is y within 1e-15 of the humid hand export's largest dry flux, 3/1.02
    logical function near(x, y)

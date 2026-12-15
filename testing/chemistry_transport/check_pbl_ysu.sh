@@ -11,7 +11,8 @@
 #   interval-runs              transport with a nondefault PBL interval (6 s) runs
 #                              (P5; qualified in check_pbl_intervals.sh)
 #   gate-convection            transport with a convection scheme (new Tiedtke)
-#                              stops the model with the gate's message (#41)
+#                              and convective gas transport off (unset) stops
+#                              the model with the pairing rule's message (#41)
 #   gate-no-sfclayer           YSU without a surface layer stops in MPAS's own
 #                              physics_namelist_check, before transport init
 #                              (the gas gate's message is unit-tested)
@@ -72,7 +73,7 @@ else
     fail "interval-runs: transport at a nondefault PBL interval did not run; see $run_root/interval-runs"
 fi
 stage gate-convection "$run_root/stable_init.nc" "$model" 00:00:06 transport=.true. convection=cu_ntiedtke
-expect_stop gate-convection "parameterized convection does not transport MICM gases yet (#41)"
+expect_stop gate-convection "parameterized convection is active but convective MICM gas transport is off"
 stage gate-no-sfclayer "$run_root/stable_init.nc" "$model" 00:00:06 sfclayer=off transport=.true.
 expect_stop gate-no-sfclayer "wrong choice for surface layer scheme with YSU PBL"
 stage gate-pbl-off "$run_root/stable_init.nc" "$model" 00:00:06 pbl=off sfclayer=off transport=.true.

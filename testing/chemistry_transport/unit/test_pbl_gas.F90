@@ -1,5 +1,5 @@
-! Unit tests for the PBL gas process (P3): the capability gate and the per-column operator cache
-! that the PBL driver fills and pbl_gas_apply uses.
+! Unit tests for the PBL gas process (P3): the capability gate, with its pairing rule for parameterized
+! convection (#41), and the per-column operator cache that the PBL driver fills and pbl_gas_apply uses.
 program test_pbl_gas
 
    use mpas_kind_types, only: RKIND, StrKIND, I8KIND
@@ -18,42 +18,70 @@ program test_pbl_gas
    real(kind=RKIND) :: aw(nz,2), ent(nz,2), Mu(nz+1,2), Eu(nz,2), awd(nz,1), entd(nz,1), Nd(nz+1,1), Ed(nz,1)
    integer :: nsub
 
-   ! Capability gate (sketch §6.2; any PBL interval since P5).
-   call pbl_gas_capability('off', 'off', 'none', 'off', 1, supported, reason)
+   ! Capability gate (sketch §6.2; any PBL interval since P5). With convection off the convective option
+   ! (cu_transport) does not matter.
+   call pbl_gas_capability('off', 'off', 'none', 'off', .false., 1, supported, reason)
    call check(supported, 'PBL off is a supported zero-transport case')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', .false., 1, supported, reason)
    call check(supported, 'YSU with the Monin-Obukhov surface layer is supported')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov_rev', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov_rev', 'none', 'off', .false., 1, supported, reason)
    call check(supported, 'YSU with the revised Monin-Obukhov surface layer is supported')
-   call pbl_gas_capability('bl_ysu', 'off', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_ysu', 'off', 'none', 'off', .false., 1, supported, reason)
    call check(.not. supported .and. index(reason, 'surface layer') > 0, 'active PBL without a surface layer is rejected')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', '00:00:09', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', '00:00:09', 'off', .false., 1, supported, reason)
    call check(supported, 'YSU at a nondefault PBL interval is supported (held operator, P5)')
-   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'off', .false., 1, supported, reason)
    call check(supported, 'MYNN is supported (local diffusion, updrafts and downdrafts)')
-   call pbl_gas_capability('bl_mynn', 'sf_mynn', '00:30:00', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', '00:30:00', 'off', .false., 1, supported, reason)
    call check(supported, 'MYNN at a nondefault PBL interval is supported (held operator, P5)')
-   call pbl_gas_capability('bl_other', 'sf_monin_obukhov', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_other', 'sf_monin_obukhov', 'none', 'off', .false., 1, supported, reason)
    call check(.not. supported .and. len_trim(reason) > 0, 'unknown PBL scheme is rejected')
-
-   ! Parameterized convection carries no MICM gas yet (#41), and OpenMP threading is not qualified (P5).
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', 1, supported, reason)
-   call check(.not. supported .and. index(reason, '#41') > 0, 'YSU with new Tiedtke convection is rejected (#41)')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_tiedtke', 1, supported, reason)
-   call check(.not. supported .and. index(reason, '#41') > 0, 'YSU with Tiedtke convection is rejected')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_kain_fritsch', 1, supported, reason)
-   call check(.not. supported .and. index(reason, '#41') > 0, 'YSU with Kain-Fritsch convection is rejected')
-   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_grell_freitas', 1, supported, reason)
-   call check(.not. supported .and. index(reason, '#41') > 0, &
-              'MYNN with Grell-Freitas (the convection_permitting suite) is rejected')
-   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'off', .false., 1, supported, reason)
    call check(supported, 'convection off is supported (an explicit off under any suite)')
-   call pbl_gas_capability('off', 'off', 'none', 'cu_ntiedtke', 1, supported, reason)
-   call check(supported, 'PBL off with convection is a supported zero-transport case')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', 2, supported, reason)
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', .true., 1, supported, reason)
+   call check(supported, 'convection off with the convective option on is supported')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', .false., 2, supported, reason)
    call check(.not. supported .and. index(reason, 'OpenMP') > 0, 'two OpenMP threads are rejected')
-   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', 1, supported, reason)
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'off', .false., 1, supported, reason)
    call check(supported, 'one thread is supported')
+
+   ! The pairing rule (#41): with parameterized convection active, PBL gas transport is supported only for YSU
+   ! with new Tiedtke, and only with convective gas transport on. An unqualified pair is named before the
+   ! convective option, which would not make it supported.
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', .true., 1, supported, reason)
+   call check(supported .and. len_trim(reason) == 0, 'YSU with new Tiedtke and convective gas transport on is supported')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', .false., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'config_micm_convective_transport = .true.') > 0 .and. &
+              index(reason, 'bl_ysu with cu_ntiedtke') == 0, &
+              'YSU with new Tiedtke and convective gas transport off is rejected: convective transport is off')
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_ntiedtke', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0 .and. &
+              index(reason, 'config_micm_convective_transport') == 0, &
+              'MYNN with new Tiedtke, convective gas transport on, is rejected: the pair is not qualified')
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_ntiedtke', .false., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0 .and. &
+              index(reason, 'config_micm_convective_transport') == 0, &
+              'MYNN with new Tiedtke, convective gas transport off, is rejected: the pair is named first')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_grell_freitas', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
+              'YSU with Grell-Freitas is rejected: the pair is not qualified')
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_grell_freitas', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
+              'MYNN with Grell-Freitas (the convection_permitting suite) is rejected: the pair is not qualified')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_tiedtke', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
+              'YSU with Tiedtke convection is rejected: the pair is not qualified')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_kain_fritsch', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
+              'YSU with Kain-Fritsch convection is rejected: the pair is not qualified')
+   call pbl_gas_capability('off', 'off', 'none', 'cu_ntiedtke', .false., 1, supported, reason)
+   call check(supported, 'PBL off with convection is a supported zero-transport case')
+   call pbl_gas_capability('bl_ysu', 'off', 'none', 'cu_ntiedtke', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'surface layer') > 0, &
+              'YSU with new Tiedtke without a surface layer is rejected for the surface layer')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', .true., 2, supported, reason)
+   call check(.not. supported .and. index(reason, 'OpenMP') > 0, &
+              'YSU with new Tiedtke and two OpenMP threads is rejected for the threads')
 
    ! Operator cache.
    call check(.not. pbl_gas_active(1), 'no column is active before the cache exists')
