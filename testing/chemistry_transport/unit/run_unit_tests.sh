@@ -87,10 +87,16 @@ trap 'rm -rf "$work"' EXIT
 # loop that averages its downdraft diagnostics (edmf_*_dd, which MPAS does not use), so array bounds are not
 # checked in that one external file; every other check stays on.
 nobounds=(bl_mynn_subroutines.F90)
+# These tests give NaN to code that must never compare it, so with gfortran they are built to stop on an
+# invalid floating-point operation, which an ordered comparison with a NaN raises.
+fpe_trap=(test_cu_gas)
 compile() {
     local flags=$FFLAGS
     if [[ " ${nobounds[*]} " == *" $(basename "$1") "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
         flags="$FFLAGS -fcheck=all,no-bounds"
+    fi
+    if [[ " ${fpe_trap[*]} " == *" $name "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
+        flags="$flags -ffpe-trap=invalid"
     fi
     # shellcheck disable=SC2086
     $FC $CPPFLAGS $flags -c "$1" $CPPINCLUDES -I"$framework" -I.

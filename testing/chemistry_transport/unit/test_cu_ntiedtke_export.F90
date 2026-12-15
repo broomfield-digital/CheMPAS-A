@@ -16,12 +16,16 @@
 !   - Plume total water lies in [0, 0.05] on faces with flux: pqu+plu where pmfu > 0, pqd where pmfd < 0.
 !   - The wrapper's arrays at MPAS layer k are the direct exports at jk = kte+kts-k (bitwise), qtu_gas is
 !     pqu+plu and qtd_gas is pqd, and level kme is not written.
+!   - cu_gas_ntiedtke_plumes turns each active column's exports, with the column's vapor mixing ratio, into a
+!     dry operator that cu_gas_operator accepts, with no layer closed (nclosed = 0); the inactive column gives
+!     a zero operator.
 program test_cu_ntiedtke_export
 
    use mpas_kind_types, only: RKIND, I8KIND
    use unit_assert, only: check, finish
    use ntiedtke_column, only: nz, kme, ncol, column_name, sentinel, column_set, wrapper_output, direct_output, &
                               make_columns, run_wrapper, run_direct
+   use mpas_atmphys_cu_gas, only: cu_gas_ntiedtke_plumes, cu_gas_operator
 
    implicit none
 
@@ -36,6 +40,9 @@ program test_cu_ntiedtke_export
    integer, dimension(ncol) :: kctype, kcbot, kctop, kdtop
    real(RKIND), dimension(ncol,nz) :: pmfu, pmfd, udet, ddet, uent, dent, pqu, plu, pqd
    real(RKIND) :: eu(nz), ed(nz), n(nz+1), fmax
+   real(RKIND) :: Mu1(nz+1,1), Du1(nz,1), Nd1(nz+1,1), Dd1(nz,1), Eu1(nz,1), Ed1(nz,1)
+   logical :: ok_plumes, ok_operator
+   integer :: nclosed
    character(len=8) :: name
    integer :: i, jk
 
@@ -137,6 +144,31 @@ program test_cu_ntiedtke_export
               all(qtu_gas(:,kme,1) == sentinel) .and. all(qtd_gas(:,kme,1) == sentinel), &
               'the wrapper does not write level kme = kte+1')
 
+   ! the wrapper's exports as a dry operator, then its entrainment. Printed for the active columns, over the
+   ! column's largest moist flux: the largest dry-continuity reconciliation term (reconciliation) and the least
+   ! entrainment by continuity before cu_gas_operator zeroes roundoff (least_entrainment).
+   do i = 1, ncol
+      name = column_name(i)
+      call cu_gas_ntiedtke_plumes(mfu_gas(i,1:nz,1), mfd_gas(i,1:nz,1), detru_gas(i,1:nz,1), detrd_gas(i,1:nz,1), &
+                                  qtu_gas(i,1:nz,1), qtd_gas(i,1:nz,1), set%qv(i,1:nz,1), Mu1, Du1, Nd1, Dd1, &
+                                  nclosed, ok_plumes)
+      call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok_operator)
+      if (expected_type(i) == 0) then
+         call check(ok_plumes .and. nclosed == 0 .and. ok_operator .and. all(Mu1 == 0.0_RKIND) .and. &
+                    all(Du1 == 0.0_RKIND) .and. all(Nd1 == 0.0_RKIND) .and. all(Dd1 == 0.0_RKIND) .and. &
+                    all(Eu1 == 0.0_RKIND) .and. all(Ed1 == 0.0_RKIND), &
+                    trim(name)//': cu_gas_ntiedtke_plumes gives a zero operator')
+         cycle
+      end if
+      fmax = max(maxval(mfu_gas(i,1:nz,1)), maxval(-mfd_gas(i,1:nz,1)))
+      write(*,'(a,a,i3,a,es11.3,a,2es11.3)') trim(name), ': nclosed', nclosed, ', reconciliation', &
+         reconciliation(i)/fmax, ', least_entrainment Eu Ed', &
+         minval(Mu1(2:nz+1,1) - Mu1(1:nz,1) + Du1(:,1))/fmax, minval(Nd1(1:nz,1) - Nd1(2:nz+1,1) + Dd1(:,1))/fmax
+      call check(ok_plumes .and. ok_operator .and. nclosed == 0 .and. any(Mu1 > 0.0_RKIND) .and. &
+                 (any(Nd1 > 0.0_RKIND) .eqv. any(mfd_gas(i,1:nz,1) < 0.0_RKIND)), &
+                 trim(name)//': cu_gas_ntiedtke_plumes and cu_gas_operator accept it, nclosed = 0')
+   end do
+
    call finish('test_cu_ntiedtke_export')
 
 contains
@@ -155,6 +187,38 @@ contains
                      bits(a%rucuten, b%rucuten) .and. bits(a%rvcuten, b%rvcuten) .and. &
                      all(a%cu_act_flag .eqv. b%cu_act_flag)
    end function same_wrapper
+
+   ! Printed only: in column i, the largest max term of the dry detrainment, Du1 - fuo*Dum and Dd1 - fdo*Ddm, with
+   ! the moist detrainment Dum, Ddm after the scheme's closure and the dry fraction fuo, fdo of the plume face
+   ! that the detrained air leaves through.
+   real(RKIND) function reconciliation(i)
+      integer, intent(in) :: i
+      real(RKIND) :: mm(nz+1), nn(nz+1), fu(nz+1), fd(nz+1), dum, ddm, fuo, fdo
+      integer :: k
+
+      mm = 0.0_RKIND
+      nn = 0.0_RKIND
+      fu = 1.0_RKIND
+      fd = 1.0_RKIND
+      do k = 1, nz
+         mm(k+1) = mfu_gas(i,k,1)
+         nn(k+1) = -mfd_gas(i,k,1)
+         if (mm(k+1) > 0.0_RKIND) fu(k+1) = 1.0_RKIND - qtu_gas(i,k,1)
+         if (nn(k+1) > 0.0_RKIND) fd(k+1) = 1.0_RKIND - qtd_gas(i,k,1)
+      end do
+      reconciliation = 0.0_RKIND
+      do k = 1, nz
+         dum = max(detru_gas(i,k,1), mm(k) - mm(k+1))
+         ddm = nn(2)
+         if (k > 1) ddm = detrd_gas(i,k-1,1)
+         ddm = max(ddm, nn(k+1) - nn(k))
+         fuo = fu(k)
+         if (mm(k+1) > 0.0_RKIND) fuo = fu(k+1)
+         fdo = fd(k+1)
+         if (nn(k) > 0.0_RKIND) fdo = fd(k)
+         reconciliation = max(reconciliation, Du1(k,1) - fuo*dum, Dd1(k,1) - fdo*ddm)
+      end do
+   end function reconciliation
 
    logical function bits(a, b)
       ! bitwise equality of two real arrays of one shape

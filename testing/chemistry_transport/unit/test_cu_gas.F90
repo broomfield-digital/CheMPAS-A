@@ -6,14 +6,20 @@
 !   - the held operator: activity of stored, empty, invalid and never-stored columns; cu_gas_apply is
 !     pbl_edmf_column on cu_gas_operator's output, bitwise; the refresh stamp and transport_operator_valid;
 !     finalize, then setup, starts clean.
+!   - cu_gas_ntiedtke_plumes: one column of new Tiedtke's moist exports as the dry (Mu, Du, Nd, Dd), with exact
+!     expected values worked by hand: a dry asymmetric export (the downdraft's detrainment is exported one
+!     layer up); one humidity in both conventions; plume water that changes between faces; the closure of a
+!     downdraft ending at the lowest half level, counted only above roundoff; NaN plume water on faces without
+!     flux, which must never be compared (with gfortran this program stops on an invalid floating-point
+!     operation); every rejection, with zero outputs.
 program test_cu_gas
 
-   use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf
+   use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, ieee_negative_inf
    use mpas_kind_types, only: RKIND, I8KIND
    use unit_assert, only: check, finish
    use mpas_atmphys_cu_gas, only: cu_gas_operator, cu_gas_cache_setup, cu_gas_cache_store_column, &
                                   cu_gas_cache_refreshed, cu_gas_begin_step, cu_gas_refresh_time, &
-                                  cu_gas_active, cu_gas_apply, cu_gas_finalize
+                                  cu_gas_active, cu_gas_apply, cu_gas_finalize, cu_gas_ntiedtke_plumes
    use mpas_atmphys_pbl_edmf, only: pbl_edmf_column
    use mpas_atmphys_tracer_column, only: transport_operator_valid
 
@@ -27,6 +33,22 @@ program test_cu_gas
    real(RKIND) :: m_d(nz), q0(nt,nz), qa(nt,nz), qb(nt,nz)
    logical :: ok
    integer :: k, nsub
+
+   ! one column of new Tiedtke's exports (na layers, as the wrapper gives them) and its dry operator; the
+   ! expected values of the dry hand export (hand_export)
+   integer, parameter :: na = 6
+   real(RKIND), parameter :: Mu_dry(na+1) = [0.0_RKIND, 2.0_RKIND, 3.0_RKIND, 2.5_RKIND, 1.5_RKIND, 0.0_RKIND, &
+                                             0.0_RKIND]
+   real(RKIND), parameter :: Du_dry(na) = [0.0_RKIND, 0.0_RKIND, 1.0_RKIND, 1.0_RKIND, 1.5_RKIND, 0.0_RKIND]
+   real(RKIND), parameter :: Nd_dry(na+1) = [0.0_RKIND, 0.5_RKIND, 1.0_RKIND, 0.75_RKIND, 0.0_RKIND, 0.0_RKIND, &
+                                             0.0_RKIND]
+   real(RKIND), parameter :: Dd_dry(na) = [0.5_RKIND, 0.75_RKIND, 0.25_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   real(RKIND), parameter :: Eu_dry(na) = [2.0_RKIND, 1.0_RKIND, 0.5_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   real(RKIND), parameter :: Ed_dry(na) = [0.0_RKIND, 0.25_RKIND, 0.5_RKIND, 0.75_RKIND, 0.0_RKIND, 0.0_RKIND]
+   real(RKIND) :: mfu(na), mfd(na), detru(na), detrd(na), qtu(na), qtd(na), qv(na), nan
+   real(RKIND) :: Mu1(na+1,1), Du1(na,1), Nd1(na+1,1), Dd1(na,1), Eu1(na,1), Ed1(na,1)
+   real(RKIND) :: Mu2(na+1,2), Dd7(na+1,1)
+   integer :: nclosed
 
    ! ---- hand cases
    call valid_plumes(Mu, Du, Nd, Dd)
@@ -171,6 +193,191 @@ program test_cu_gas
               'ndown = 0: cu_gas_apply is pbl_edmf_column, bitwise')
    call cu_gas_finalize()
 
+   ! ---- new Tiedtke's exports as a dry operator: the dry hand export
+   ! updraft from the ground to the top face of layer 4, detraining in layers 3 to 5; downdraft from the top
+   ! face of layer 3 to the top face of layer 1. The export holds the downdraft's detrainment in layer k+1 at k,
+   ! so Dd(2:3) = detrd(1:2), and what reaches the top face of layer 1 detrains there, Dd(1) = Nd(2).
+   call hand_export()
+   call adapt()
+   call check(ok .and. nclosed == 0, 'new Tiedtke, dry hand export: accepted, no layer closed')
+   call check(all(Mu1(:,1) == Mu_dry) .and. all(Du1(:,1) == Du_dry), &
+              'new Tiedtke, dry hand export: Mu and Du are exact')
+   call check(all(Nd1(:,1) == Nd_dry) .and. all(Dd1(:,1) == Dd_dry) .and. Dd1(1,1) == Nd1(2,1), &
+              'new Tiedtke, dry hand export: Nd and Dd are exact, Dd(2:3) = detrd(1:2), Dd(1) = Nd(2)')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. all(Eu1(:,1) == Eu_dry) .and. all(Ed1(:,1) == Ed_dry), &
+              'new Tiedtke, dry hand export: cu_gas_operator accepts it, Eu and Ed are exact')
+
+   ! ---- one humidity in both conventions
+   ! vapor mixing ratio 0.02 is the specific content 0.02/1.02, so every dry fraction is 1/1.02. Compared within
+   ! 1e-15 of the column's largest flux: the reconciliation may leave roundoff where the dry result is zero.
+   call hand_export()
+   qv = 0.02_RKIND
+   qtu = 0.02_RKIND/1.02_RKIND
+   qtd = 0.02_RKIND/1.02_RKIND
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. near(Mu1(:,1), Mu_dry/1.02_RKIND) .and. &
+              near(Du1(:,1), Du_dry/1.02_RKIND) .and. near(Nd1(:,1), Nd_dry/1.02_RKIND) .and. &
+              near(Dd1(:,1), Dd_dry/1.02_RKIND), &
+              'new Tiedtke, qv = 0.02 and plume water 0.02/1.02: every output is the dry one over 1.02')
+
+   ! ---- plume water that changes between faces, in a dry environment
+   ! Layers with no moist entrainment (Eum = 0, Edm = 0). The updraft 2, 2, 1 on the top faces of layers 1 to 3
+   ! carries 0, 1/32, 1/64 of water: it moistens through layer 2, so the dry air it loses detrains there (Du(2) =
+   ! 1/16, Eu(2) = 0), and dries through layer 3, where it detrains at its upper face's dry fraction 63/64 and
+   ! entrains the dry air it gains (Eu(3) = 1/32). The downdraft 1, 1, 1/2 on the top faces of layers 3 to 1
+   ! carries 0, 1/32, 1/64: it moistens through layer 3 (Dd(3) = 1/32) and dries through layer 2, where it
+   ! detrains at its lower face's dry fraction 63/64 (Dd(2) = 63/128, Ed(2) = 1/64), as in layer 1. The water
+   ! 0.5 on faces without flux belongs to no plume and must not be used.
+   mfu = [2.0_RKIND, 2.0_RKIND, 1.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   detru = [0.0_RKIND, 0.0_RKIND, 1.0_RKIND, 1.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   qtu = [0.0_RKIND, 1.0_RKIND/32, 1.0_RKIND/64, 0.5_RKIND, 0.5_RKIND, 0.5_RKIND]
+   mfd = [-0.5_RKIND, -1.0_RKIND, -1.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   detrd = [0.5_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   qtd = [1.0_RKIND/64, 1.0_RKIND/32, 0.0_RKIND, 0.5_RKIND, 0.5_RKIND, 0.5_RKIND]
+   qv = 0.0_RKIND
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. &
+              all(Mu1(:,1) == [0.0_RKIND, 2.0_RKIND, 31.0_RKIND/16, 63.0_RKIND/64, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]) &
+              .and. all(Nd1(:,1) == [0.0_RKIND, 63.0_RKIND/128, 31.0_RKIND/32, 1.0_RKIND, 0.0_RKIND, 0.0_RKIND, &
+                                     0.0_RKIND]), &
+              'plume water changing between faces: accepted, Mu and Nd at each face''s dry fraction')
+   call check(all(Du1(:,1) == [0.0_RKIND, 1.0_RKIND/16, 63.0_RKIND/64, 63.0_RKIND/64, 0.0_RKIND, 0.0_RKIND]), &
+              'updraft moistening through layer 2 and drying through layer 3: Du as the rule gives')
+   call check(all(Dd1(:,1) == [63.0_RKIND/128, 63.0_RKIND/128, 1.0_RKIND/32, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]), &
+              'downdraft moistening through layer 3 and drying through layer 2: Dd as the rule gives')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. all(Eu1(:,1) == [2.0_RKIND, 0.0_RKIND, 1.0_RKIND/32, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]) .and. &
+              all(Ed1(:,1) == [0.0_RKIND, 1.0_RKIND/64, 0.0_RKIND, 1.0_RKIND, 0.0_RKIND, 0.0_RKIND]) .and. &
+              all(Du1 >= 0.0_RKIND) .and. all(Dd1 >= 0.0_RKIND), &
+              'plume water changing between faces: every rate is nonnegative, Eu and Ed are exact')
+   ! an updraft moister than the air it entrains: in layer 1 it entrains 2 of moist air at vapor mixing ratio 1/4
+   ! (dry fraction 1/(1+1/4) = 4/5) and carries 2 at specific water 1/4 (dry fraction 3/4) through the top face,
+   ! so the dry air in excess detrains: Du(1) = 2*4/5 - 2*3/4 = 1/10, and Eu(1) = 8/5
+   call hand_export()
+   qv(1) = 0.25_RKIND
+   qtu(1) = 0.25_RKIND
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. Mu1(2,1) == 1.5_RKIND .and. abs(Du1(1,1) - 0.1_RKIND) <= 1.0e-15_RKIND, &
+              'an updraft moister than the air it entrains: the excess dry air detrains, Du(1) = 1/10')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. abs(Eu1(1,1) - 1.6_RKIND) <= 1.0e-15_RKIND, &
+              'an updraft moister than the air it entrains: Eu(1) = 8/5, the dry part of its moist entrainment')
+
+   ! ---- closure of a downdraft that ends at the lowest half level
+   ! detrd(1) = 1/4 is below Nm(3) - Nm(2) = 1/2, so it implies moist entrainment -1/4 in layer 2: the scheme's
+   ! rule raises the detrainment to 1/2 and counts the layer
+   call hand_export()
+   detrd(1) = 0.25_RKIND
+   call adapt()
+   call check(ok .and. nclosed == 1, 'downdraft ending at the lowest half level with too little detrainment: '// &
+              'closed, nclosed = 1')
+   call check(all(Mu1(:,1) == Mu_dry) .and. all(Du1(:,1) == Du_dry) .and. all(Nd1(:,1) == Nd_dry) .and. &
+              all(Dd1(:,1) == [0.5_RKIND, 0.5_RKIND, 0.25_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]), &
+              'closed downdraft: Dd(2) is raised to 1/2, everything else as in the dry hand export')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. all(Ed1(:,1) == [0.0_RKIND, 0.0_RKIND, 0.5_RKIND, 0.75_RKIND, 0.0_RKIND, 0.0_RKIND]), &
+              'closed downdraft: cu_gas_operator accepts it, Ed(2) = 0')
+   ! a raise of 2**-52, below 1e-12 times the largest flux 3, is made but not counted
+   detrd(1) = 0.5_RKIND - 2.0_RKIND**(-52)
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. Dd1(2,1) == 0.5_RKIND, 'a closure of roundoff size is made, not counted')
+
+   ! ---- NaN plume water
+   nan = ieee_value(1.0_RKIND, ieee_quiet_nan)
+   call hand_export()
+   qtu(5:6) = nan
+   qtd(4:6) = nan
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. all(Mu1(:,1) == Mu_dry) .and. all(Du1(:,1) == Du_dry) .and. &
+              all(Nd1(:,1) == Nd_dry) .and. all(Dd1(:,1) == Dd_dry), &
+              'NaN plume water on faces without flux: accepted, the dry result unchanged')
+   call hand_export()
+   qtu(2) = nan
+   call expect_adapter_rejected('NaN updraft water on a face with flux is rejected')
+   call hand_export()
+   qtd(2) = nan
+   call expect_adapter_rejected('NaN downdraft water on a face with flux is rejected')
+   mfu = 0.0_RKIND
+   mfd = 0.0_RKIND
+   detru = 0.0_RKIND
+   detrd = 0.0_RKIND
+   qtu = nan
+   qtd = nan
+   qv = 0.01_RKIND
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. all(Mu1 == 0.0_RKIND) .and. all(Du1 == 0.0_RKIND) .and. &
+              all(Nd1 == 0.0_RKIND) .and. all(Dd1 == 0.0_RKIND), &
+              'an export without plumes (NaN plume water everywhere): accepted, zero operator')
+
+   ! ---- rejections: ok false, nclosed 0 and the outputs zero
+   call hand_export()
+   call set_outputs()
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv(1:na-1), Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   call check(rejected(), 'new Tiedtke: inputs of different sizes are rejected')
+   call set_outputs()
+   Dd7 = 9.0_RKIND
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu1, Du1, Nd1, Dd7, nclosed, ok)
+   call check(.not. ok .and. nclosed == 0 .and. all(Mu1 == 0.0_RKIND) .and. all(Du1 == 0.0_RKIND) .and. &
+              all(Nd1 == 0.0_RKIND) .and. all(Dd7 == 0.0_RKIND), &
+              'new Tiedtke: an output with one layer too many is rejected')
+   call set_outputs()
+   Mu2 = 9.0_RKIND
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu2, Du1, Nd1, Dd1, nclosed, ok)
+   call check(.not. ok .and. nclosed == 0 .and. all(Mu2 == 0.0_RKIND) .and. all(Du1 == 0.0_RKIND) .and. &
+              all(Nd1 == 0.0_RKIND) .and. all(Dd1 == 0.0_RKIND), 'new Tiedtke: an output for two plumes is rejected')
+   call hand_export()
+   mfu(2) = nan
+   call expect_adapter_rejected('new Tiedtke: a NaN updraft flux is rejected')
+   call hand_export()
+   mfd(2) = ieee_value(1.0_RKIND, ieee_negative_inf)
+   call expect_adapter_rejected('new Tiedtke: an infinite downdraft flux is rejected')
+   call hand_export()
+   detru(3) = nan
+   call expect_adapter_rejected('new Tiedtke: a NaN updraft detrainment is rejected')
+   call hand_export()
+   detrd(1) = ieee_value(1.0_RKIND, ieee_positive_inf)
+   call expect_adapter_rejected('new Tiedtke: an infinite downdraft detrainment is rejected')
+   call hand_export()
+   qv(4) = nan
+   call expect_adapter_rejected('new Tiedtke: a NaN vapor mixing ratio is rejected')
+   call hand_export()
+   mfu(2) = -1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: a negative updraft flux is rejected')
+   call hand_export()
+   mfd(2) = 1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: a positive downdraft flux is rejected')
+   call hand_export()
+   detru(3) = -1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: a negative updraft detrainment is rejected')
+   call hand_export()
+   detrd(2) = -0.25_RKIND
+   call expect_adapter_rejected('new Tiedtke: a negative downdraft detrainment is rejected')
+   call hand_export()
+   qv(1) = -1.0e-3_RKIND
+   call expect_adapter_rejected('new Tiedtke: a negative vapor mixing ratio is rejected')
+   call hand_export()
+   mfu(na) = 1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: updraft flux through the model top is rejected')
+   call hand_export()
+   mfd(na) = -1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: downdraft flux through the model top is rejected')
+   call hand_export()
+   detrd(na) = 1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: downdraft detrainment above the model top is rejected')
+   call hand_export()
+   qtu(3) = -1.0e-3_RKIND
+   call expect_adapter_rejected('new Tiedtke: negative updraft water on a face with flux is rejected')
+   call hand_export()
+   qtu(1) = 1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: updraft water of 1 on a face with flux is rejected')
+   call hand_export()
+   qtd(3) = -1.0e-3_RKIND
+   call expect_adapter_rejected('new Tiedtke: negative downdraft water on a face with flux is rejected')
+   call hand_export()
+   qtd(1) = 1.0_RKIND
+   call expect_adapter_rejected('new Tiedtke: downdraft water of 1 on a face with flux is rejected')
+
    call finish('test_cu_gas')
 
 contains
@@ -197,5 +404,52 @@ contains
       call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
       call check(.not. ok .and. all(Eu == 0.0_RKIND) .and. all(Ed == 0.0_RKIND), name)
    end subroutine expect_rejected
+
+   ! New Tiedtke's exports as the wrapper gives them, index k from the ground: fluxes and plume water on the top
+   ! face of layer k, the updraft's detrainment in layer k and the downdraft's in layer k+1. Dry, with an
+   ! updraft from the ground to the top face of layer 4 and a downdraft from the top face of layer 3.
+   subroutine hand_export()
+      mfu = [2.0_RKIND, 3.0_RKIND, 2.5_RKIND, 1.5_RKIND, 0.0_RKIND, 0.0_RKIND]
+      detru = [0.0_RKIND, 0.0_RKIND, 1.0_RKIND, 1.0_RKIND, 1.5_RKIND, 0.0_RKIND]
+      mfd = [-0.5_RKIND, -1.0_RKIND, -0.75_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+      detrd = [0.75_RKIND, 0.25_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+      qtu = 0.0_RKIND
+      qtd = 0.0_RKIND
+      qv = 0.0_RKIND
+   end subroutine hand_export
+
+   ! outputs that the adapter must overwrite
+   subroutine set_outputs()
+      Mu1 = 9.0_RKIND
+      Du1 = 9.0_RKIND
+      Nd1 = 9.0_RKIND
+      Dd1 = 9.0_RKIND
+      nclosed = -1
+   end subroutine set_outputs
+
+   subroutine adapt()
+      call set_outputs()
+      call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   end subroutine adapt
+
+   logical function rejected()
+      rejected = .not. ok .and. nclosed == 0 .and. all(Mu1 == 0.0_RKIND) .and. all(Du1 == 0.0_RKIND) .and. &
+                 all(Nd1 == 0.0_RKIND) .and. all(Dd1 == 0.0_RKIND)
+   end function rejected
+
+   subroutine expect_adapter_rejected(name)
+      character(len=*), intent(in) :: name
+
+      call adapt()
+      call check(rejected(), name)
+   end subroutine expect_adapter_rejected
+
+   ! x is y within 1e-15 of the humid hand export's largest dry flux, 3/1.02
+   logical function near(x, y)
+      real(RKIND), intent(in) :: x(:), y(:)
+
+      near = size(x) == size(y)
+      if (near) near = all(abs(x - y) <= 1.0e-15_RKIND*3.0_RKIND/1.02_RKIND)
+   end function near
 
 end program test_cu_gas
