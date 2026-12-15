@@ -3,11 +3,12 @@
 # with the dry-mass weight MPAS conserves, in every scalar-advection mode (P2
 # of docs/plans/pbl-transport.md; code document §7.3).
 #
-# Usage: check_realized_increment.sh BASELINE_DIR RUN_ROOT [DOUBLE_MODEL]
+# Usage: [CHEMPAS_RI_SET={pbl,cu,all}] check_realized_increment.sh BASELINE_DIR RUN_ROOT [DOUBLE_MODEL]
 #
 # 1. Builds the atmosphere model (GNU, MUSICA) from this checkout's tracked
-#    files in RUN_ROOT/build, with model_doubles/mpas_atmphys_pbl_gas.F in
-#    place of the production stub. The checkout's own build is untouched.
+#    files in RUN_ROOT/build, with model_doubles/mpas_atmphys_pbl_gas.F and
+#    model_doubles/mpas_atmphys_cu_gas.F in place of the production modules.
+#    The checkout's own build is untouched.
 # 2. Makes a horizontally uniform resting state from the baseline
 #    supercell_init.nc (make_resting_init.py) and an inert mechanism.
 # 3. Runs three 3-s steps for each advection mode and each double mode (eight
@@ -21,11 +22,21 @@
 #    the post-chemistry state. Note: MPAS runs config_positive_definite with the
 #    monotonic path (it warns that positive-definite advection is
 #    unimplemented), so the posdef cases repeat the monotonic path.
+# 4. The convective leg (CHEMPAS_TEST_CU_GAS), at rest: a CU source and a CU
+#    plume with the PBL double off in the mono, ordinary and mono_chem3 modes,
+#    and PBL diffusion with the CU plume together, where the realized
+#    increment must be CU(PBL(q)) and not PBL(CU(q)).
+# CHEMPAS_RI_SET selects the PBL cases (1-3), the CU cases (4) or all (default).
 # RUN_ROOT must not exist. DOUBLE_MODEL reuses an executable built by an
 # earlier run of this script (RUN_ROOT/build/atmosphere_model) instead of step 1.
 set -euo pipefail
 if (( $# < 2 || $# > 3 )); then
     echo "Usage: $0 BASELINE_DIR RUN_ROOT [DOUBLE_MODEL]" >&2
+    exit 2
+fi
+ri_set=${CHEMPAS_RI_SET:-all}
+if [[ $ri_set != pbl && $ri_set != cu && $ri_set != all ]]; then
+    echo "CHEMPAS_RI_SET must be pbl, cu or all, not '$ri_set'" >&2
     exit 2
 fi
 baseline=$(cd "$1" && pwd)
@@ -44,7 +55,7 @@ if (( $# == 3 )); then
     model=$(realpath "$3")
     echo "== reusing the test-double model $model"
 else
-    echo "== build with the PBL gas test double"
+    echo "== build with the PBL and CU gas test doubles"
     git -C "$repo" rev-parse HEAD > "$run_root/provenance/chempas_revision"
     git -C "$repo" status --short > "$run_root/provenance/source-status"
     git -C "$repo" diff --binary -- src Makefile > "$run_root/provenance/source.patch"
@@ -56,6 +67,7 @@ else
         cp -a "$repo/src/core_atmosphere/physics/$dir" "$build/src/core_atmosphere/physics/$dir"
     done
     cp "$here/model_doubles/mpas_atmphys_pbl_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_pbl_gas.F"
+    cp "$here/model_doubles/mpas_atmphys_cu_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_cu_gas.F"
     (cd "$build" && make clean CORE=atmosphere > "$run_root/build-clean.log" 2>&1 && \
         make -j8 gfortran CORE=atmosphere PRECISION=double OPENMP=false PIO="$PIO" MUSICA=true \
         AUTOCLEAN=true > "$run_root/build.log" 2>&1)
@@ -156,13 +168,15 @@ PY
 
 status=0
 run_case() {
-    # run_case REGIME ADVECTION MODE [EXTRA CHECK ARGS...]
-    local regime=$1 adv=$2 mode=$3 case_dir=$run_root/$1-$2-$3
-    local column_only=("${@:4}")
+    # run_case REGIME ADVECTION MODE CU_MODE [EXTRA CHECK ARGS...]
+    local regime=$1 adv=$2 mode=$3 cu_mode=$4 case_dir=$run_root/$1-$2-$3
+    [[ $cu_mode != off ]] && case_dir=$case_dir-cu_$cu_mode
+    local column_only=("${@:5}")
     [[ $regime == moving ]] && column_only=(--column-only)
     stage "$case_dir" "$adv" "$regime"
     set +e
-    (cd "$case_dir" && CHEMPAS_TEST_PBL_GAS=$mode mpiexec -x CHEMPAS_TEST_PBL_GAS -n 8 ./atmosphere_model > run.out 2>&1)
+    (cd "$case_dir" && CHEMPAS_TEST_PBL_GAS=$mode CHEMPAS_TEST_CU_GAS=$cu_mode \
+        mpiexec -x CHEMPAS_TEST_PBL_GAS -x CHEMPAS_TEST_CU_GAS -n 8 ./atmosphere_model > run.out 2>&1)
     local run_status=$?
     set -e
     if (( run_status != 0 )); then
@@ -172,27 +186,39 @@ run_case() {
     fi
     grep -q "PBL gas test double: mode = $mode" "$case_dir/log.atmosphere.0000.out" || \
         { [[ $mode == off ]] || { echo "FAIL $regime-$adv-$mode: test double did not report mode $mode"; status=1; return; }; }
+    grep -q "CU gas test double: mode = $cu_mode" "$case_dir/log.atmosphere.0000.out" || \
+        { [[ $cu_mode == off ]] || { echo "FAIL $(basename "$case_dir"): CU test double did not report mode $cu_mode"; status=1; return; }; }
     [[ $regime == fresh && $mode == off ]] && return
-    python "$here/check_realized_increment.py" "$case_dir" --mode "$mode" --init "$run_root/resting_init.nc" \
-        "${column_only[@]}" || status=1
+    python "$here/check_realized_increment.py" "$case_dir" --mode "$mode" --cu-mode "$cu_mode" \
+        --init "$run_root/resting_init.nc" "${column_only[@]}" || status=1
 }
 
-echo "== realized increments"
-for regime in rest moving; do
-    for adv in mono ordinary posdef mono_split ordinary_split mono_chem2 mono_chem3 mono_chem7; do
-        for mode in source diffusion; do
-            run_case "$regime" "$adv" "$mode"
+echo "== realized increments ($ri_set)"
+if [[ $ri_set != cu ]]; then
+    for regime in rest moving; do
+        for adv in mono ordinary posdef mono_split ordinary_split mono_chem2 mono_chem3 mono_chem7; do
+            for mode in source diffusion; do
+                run_case "$regime" "$adv" "$mode" off
+            done
+        done
+        run_case "$regime" mono off off
+    done
+    for adv in mono ordinary; do
+        run_case fresh "$adv" off off
+        run_case fresh "$adv" diffusion off --fresh-against "$run_root/fresh-$adv-off"
+    done
+fi
+if [[ $ri_set != pbl ]]; then
+    for adv in mono ordinary mono_chem3; do
+        for cu_mode in source plume; do
+            run_case rest "$adv" off "$cu_mode"
         done
     done
-    run_case "$regime" mono off
-done
-for adv in mono ordinary; do
-    run_case fresh "$adv" off
-    run_case fresh "$adv" diffusion --fresh-against "$run_root/fresh-$adv-off"
-done
+    run_case rest mono diffusion plume
+fi
 if (( status == 0 )); then
-    echo "PASS: realized increments match requested increments in every advection mode"
+    echo "PASS: realized increments match requested increments in every advection mode ($ri_set)"
 else
-    echo "FAIL: realized increments"
+    echo "FAIL: realized increments ($ri_set)"
 fi
 exit "$status"
