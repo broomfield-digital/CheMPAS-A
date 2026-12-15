@@ -9,7 +9,9 @@
 # externals (physics_mmm, physics_noaa, physics_wrf/files) copied from this
 # checkout as they are. --doubles puts model_doubles/mpas_atmphys_pbl_gas.F
 # and model_doubles/mpas_atmphys_cu_gas.F in place of the production modules
-# (the test doubles of check_realized_increment.sh). The model is
+# (the test doubles of check_realized_increment.sh and the CU capture), and
+# adds the CU double's prerequisite mpas_atmphys_vars.o to the build tree's
+# physics Makefile. The model is
 # RUN_ROOT/build/atmosphere_model; the build logs are RUN_ROOT/build.log and
 # RUN_ROOT/build-clean.log; RUN_ROOT/provenance/ records the revision, the
 # source status and patch, the SHA-256 of every external file and of the model.
@@ -58,6 +60,9 @@ done
 if (( doubles )); then
     cp "$here/model_doubles/mpas_atmphys_pbl_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_pbl_gas.F"
     cp "$here/model_doubles/mpas_atmphys_cu_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_cu_gas.F"
+    # The CU double's capture reads the physics state from mpas_atmphys_vars, which the production module
+    # does not use, so its build order needs this prerequisite.
+    printf '\nmpas_atmphys_cu_gas.o: mpas_atmphys_vars.o\n' >> "$build/src/core_atmosphere/physics/Makefile"
 fi
 (cd "$build" && make clean CORE=atmosphere > "$run_root/build-clean.log" 2>&1 && \
     make -j8 gfortran CORE=atmosphere PRECISION=double OPENMP=false PIO="$PIO" MUSICA=true \
