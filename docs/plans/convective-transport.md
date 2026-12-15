@@ -3,9 +3,11 @@
 Status: planned; there is no convective transport code yet. The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
-records what changed since the original audit of 2026-10-18, and
-[Decisions](#decisions-in-this-refresh) lists the choices it proposes. These are
-development plans, not supported capabilities.
+records what changed since the original audit of 2026-10-18. Of its
+[decisions](#decisions-in-this-refresh), the user confirmed three on
+2026-12-15: the scheme order, the harness copy and the global test case. The
+others are still proposed. These are development plans, not supported
+capabilities.
 
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
 - Branch: `chempas-a-convect`, from `chempas-a` at `89008ed5`. On 2026-12-15
@@ -101,8 +103,8 @@ gas.
    `jw_baroclinic_wave`, `chapman_nox_global`) all use
    `config_physics_suite = 'none'`. A 120-km global real-data setup exists in
    `~/Data/MPAS-GOCART2G/runs/full_120km`: mesh `x1.40962`, static and init
-   files from GFS 2024-10-15 00 UTC, `config_dt = 720`, new Tiedtke. This plan
-   proposes it as the active-convection case.
+   files from GFS 2024-10-15 00 UTC, `config_dt = 720`, new Tiedtke. It is the
+   active-convection case (confirmed 2026-12-15).
 9. **Suite defaults.** `mesoscale_reference` is YSU with new Tiedtke. YSU gas
    transport is already qualified, so new Tiedtke completes a whole suite.
    `convection_permitting` combines two components that are on by default:
@@ -122,7 +124,7 @@ gas.
 
 ## Decisions in this refresh
 
-These are proposed, not yet confirmed.
+### Confirmed by the user (2026-12-15)
 
 - **Order: new Tiedtke first, then Grell-Freitas.** Four reasons:
   - The scheme's maintainers have already written the new-Tiedtke export.
@@ -133,22 +135,28 @@ These are proposed, not yet confirmed.
   The original order put Grell-Freitas first because `convection_permitting`
   selects it. That suite also needs the MYNN-EDMF combination, which is the
   larger job.
+- **Harness.** In C2, copy `testing/chemistry_transport/` from
+  `chempas-a-pbl-complete` onto this branch by path checkout, without its
+  `results/`. Do not merge that branch: its Fortran differs from `chempas-a`
+  only in comments.
+- **Active-convection case: the 120-km global real-data run** (Refresh 8,
+  [Test cases](#test-cases)).
+
+### Proposed (not yet confirmed)
+
 - **Scope: new Tiedtke and Grell-Freitas.** Kain-Fritsch and original Tiedtke
   stay rejected at initialization, and are not scheduled until a science case
   selects them. Kain-Fritsch keeps its cloud over a lifetime `nca` that spans
   calls, so it would need a restarted operator.
 - **MYNN EDMF with Grell-Freitas shallow: follow the meteorology.** In that
   suite MPAS applies both to θ and qv, so the gases get both, in the shared
-  PBL → CU order. Qualify the pair rather than reject it.
-- **Harness.** In C2, copy `testing/chemistry_transport/` from
-  `chempas-a-pbl-complete` onto this branch by path checkout, without its
-  `results/`. Do not merge that branch: its Fortran differs from `chempas-a`
-  only in comments.
+  PBL → CU order. Qualify the pair rather than reject it. This is needed only
+  for C4.
 - **The PBL gate becomes a pairing rule.** Once a scheme's stage passes, gas
   PBL transport may run with it, but only when
   `config_micm_convective_transport` is also on. That rule keeps gases from
   being mixed by the PBL yet left unconvected where the meteorology is
-  convected.
+  convected. This is needed for C3's coupled YSU run.
 - **The new-Tiedtke export patch** is carried like the YSU and MYNN patches:
   - hash-checked under `physics/patches/mmm-physics/`;
   - applied by `apply_mmm_patches.sh`;
