@@ -6,11 +6,11 @@ disabled); see [Work and tracking](#work-and-tracking). The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
 records what changed since the original audit of 2026-10-18. Of its
-[decisions](#decisions-in-this-refresh), the user confirmed six on
+[decisions](#decisions-in-this-refresh), the user confirmed seven on
 2026-12-15: the scheme order, the scope, the MYNN-EDMF pairing with
-Grell-Freitas, the PBL pairing rule, the harness copy and the global test case.
-How the export patch is carried, the MMM-physics pin and the gas downdraft's
-starting air are still proposed.
+Grell-Freitas, the PBL pairing rule, the harness copy, the global test case
+and the gas downdraft's starting air. How the export patch is carried and the
+MMM-physics pin are still proposed.
 These are development plans, not supported capabilities.
 
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
@@ -164,6 +164,13 @@ gas.
   `config_micm_convective_transport` is also on. That rule keeps gases from
   being mixed by the PBL yet left unconvected where the meteorology is
   convected. C3 applies it to YSU with new Tiedtke.
+- **Gas downdrafts start from environmental air** (raised by the C2 review).
+  C2's operator roots a downdraft in its start layer with the layer's own
+  gases, as MYNN's downdrafts are, and C3 keeps that. Tiedtke's heat and
+  moisture downdraft starts from a 50/50 mix of updraft and environmental
+  air, and `cuctracer` from 10/90. C3 measures the difference on captured
+  120-km operators. Carrying updraft air into the downdraft would add an
+  updraft-to-downdraft transfer to the `(Mu, Du, Nd, Dd)` interface.
 
 ### Proposed (not yet confirmed)
 
@@ -176,14 +183,6 @@ gas.
 - **The MMM-physics pin stays.** `NCAR/MMM-physics` main has moved past it (YSU
   top-down mixing fixes, 2026-05). A pin bump would need the YSU and MYNN
   patches regenerated, and it is outside this plan.
-- **Gas downdrafts start from environmental air** (raised by the C2 review).
-  C2's operator roots a downdraft in its start layer with the layer's own
-  gases, as MYNN's downdrafts are. Tiedtke's heat and moisture downdraft
-  starts from a 50/50 mix of updraft and environmental air, and `cuctracer`
-  from 10/90. Proposed: keep environmental roots for C3 and measure the
-  difference on captured 120-km operators. Carrying updraft air into the
-  downdraft would add an updraft-to-downdraft transfer to the
-  `(Mu, Du, Nd, Dd)` interface, which is cheap to change before C3 calls it.
 
 ## Findings
 
@@ -246,7 +245,7 @@ Requirements kept from the original plan:
 
 | Stage | Scheme | Export | Qualification before enabling |
 | --- | --- | --- | --- |
-| C3 | New Tiedtke (`cu_ntiedtke`), deep, shallow and mid-level | Fowler's MMM-physics export, as a hash-checked patch. Pass-through in the in-tree pre/run/post wrappers. Adapter: flip to bottom-up, convert moist to dry, reconcile continuity. | Column tests on captured operators. A cross-check against `cuctracer` with scavenging off, in single explicit steps where neither substeps nor scales. The 120-km case with inert gases: PBL gas transport off, then with YSU. Lift the PBL gate for YSU with new Tiedtke (`mesoscale_reference`). |
+| C3 | New Tiedtke (`cu_ntiedtke`), deep, shallow and mid-level | Fowler's MMM-physics export, as a hash-checked patch. Pass-through in the in-tree pre/run/post wrappers. Adapter: flip to bottom-up, convert moist to dry, reconcile continuity. | Column tests on captured operators. A cross-check against `cuctracer` with scavenging off, in single explicit steps where neither substeps nor scales. The difference a mixed downdraft start (50/50 and 10/90) would make on captured 120-km operators, recorded. The 120-km case with inert gases: PBL gas transport off, then with YSU. Lift the PBL gate for YSU with new Tiedtke (`mesoscale_reference`). |
 | C4 | Grell-Freitas (`cu_grell_freitas`), deep and shallow | In-tree exports from `CUP_gf` and `CUP_gf_sh` after the final closure, combining deep and shallow exactly once; `ctrans_gf` as a guide. | Deep-only, shallow-only, combined, downdraft and inactive columns, with the default closures listed. The 120-km case in `convection_permitting`, with MYNN EDMF on and its gas transport on. Lift the PBL gate for MYNN with Grell-Freitas. |
 | — | Kain-Fritsch, original Tiedtke | none | Rejected at initialization while gas transport is on. |
 
