@@ -2,16 +2,26 @@
 !   - cu_gas_operator: entrainment from a scheme's plume fluxes and detrainment by continuity,
 !     Eu(k) = Mu(k+1) - Mu(k) + Du(k) and Ed(k) = Nd(k) - Nd(k+1) + Dd(k), on hand-built plumes with exact
 !     expected values; rejection of every inconsistent export, with Eu and Ed zero; zeroing of
-!     roundoff-negative entrainment; no downdrafts.
-!   - the held operator: activity of stored, empty, invalid and never-stored columns; cu_gas_apply is
-!     pbl_edmf_column on cu_gas_operator's output, bitwise; the refresh stamp and transport_operator_valid;
-!     finalize, then setup, starts clean.
+!     roundoff-negative entrainment; no downdrafts. A flux or detrainment shifted one layer against the rest of
+!     a consistent export is rejected by continuity; a downdraft just past its tolerance is rejected and one just
+!     inside it accepted; the tolerance is each plume's own, shown with a weak second updraft.
+!   - the held operator: activity of stored, empty, invalid and never-stored columns; plumes that do not match
+!     the cache's faces, layers or plume counts are stored as invalid and inactive; a NaN export is stored as
+!     invalid and inactive without comparing it (this program stops on an invalid floating-point operation);
+!     cu_gas_apply is pbl_edmf_column on cu_gas_operator's output, bitwise, also on thin upper layers (m_d
+!     falling by 100 over the column) at a 720-s step; cu_gas_cache_complete with a column missing, with every
+!     column stored and after a refresh; the refresh stamp and transport_operator_valid; finalize, then setup,
+!     starts clean.
 !   - cu_gas_ntiedtke_plumes: one column of new Tiedtke's moist exports as the dry (Mu, Du, Nd, Dd), with exact
 !     expected values worked by hand: a dry asymmetric export (the downdraft's detrainment is exported one
 !     layer up); one humidity in both conventions; plume water that changes between faces; the closure of a
 !     downdraft ending at the lowest half level, counted only above roundoff; NaN plume water on faces without
 !     flux, which must never be compared (with gfortran this program stops on an invalid floating-point
 !     operation); every rejection, with zero outputs.
+!   - cu_gas_cache_store_ntiedtke_column: the adapter, then the store; the census of a refresh after storing one
+!     column of each type and one closed layer, kept until the next refresh and cleared by finalize; an export
+!     with the updraft's detrainment one layer up, closed by the adapter and then rejected by the store; exports
+!     that do not match the cache, and a NaN export, stored as invalid and inactive.
 program test_cu_gas
 
    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, ieee_negative_inf
@@ -19,9 +29,10 @@ program test_cu_gas
    use unit_assert, only: check, finish
    use mpas_atmphys_cu_gas, only: cu_gas_operator, cu_gas_cache_setup, cu_gas_cache_store_column, &
                                   cu_gas_cache_refreshed, cu_gas_begin_step, cu_gas_refresh_time, &
-                                  cu_gas_active, cu_gas_apply, cu_gas_finalize, cu_gas_ntiedtke_plumes
+                                  cu_gas_active, cu_gas_apply, cu_gas_finalize, cu_gas_ntiedtke_plumes, &
+                                  cu_gas_cache_store_ntiedtke_column, cu_gas_cache_complete, cu_gas_census
    use mpas_atmphys_pbl_edmf, only: pbl_edmf_column
-   use mpas_atmphys_tracer_column, only: transport_operator_valid
+   use mpas_atmphys_tracer_column, only: transport_operator_valid, relative_mass_residual
 
    implicit none
 
@@ -49,6 +60,16 @@ program test_cu_gas
    real(RKIND) :: Mu1(na+1,1), Du1(na,1), Nd1(na+1,1), Dd1(na,1), Eu1(na,1), Ed1(na,1)
    real(RKIND) :: Mu2(na+1,2), Dd7(na+1,1)
    integer :: nclosed
+
+   ! thin upper layers: four species (gradient, pulse, uniform, zero) on m_d falling by 100 over the column
+   real(RKIND), parameter :: dt_thin = 720.0_RKIND
+   real(RKIND) :: m_thin(nz), qt0(4,nz), qta(4,nz), qtb(4,nz), worst
+   ! one weak updraft: its flux is 2**-10, so its own tolerance is about 9.8e-16
+   real(RKIND), parameter :: weak = 2.0_RKIND**(-10)
+   character(len=*), parameter :: fields(4) = [character(len=21) :: 'updraft flux', 'updraft detrainment', &
+                                                'downdraft flux', 'downdraft detrainment']
+   logical :: interior
+   integer :: counts(5), field, s, n
 
    ! ---- hand cases
    call valid_plumes(Mu, Du, Nd, Dd)
@@ -131,6 +152,57 @@ program test_cu_gas
    Dd(2,1) = 0.25_RKIND
    call expect_rejected('downdraft entrainment below -1e-12*maxval(N) is rejected')
 
+   ! ---- a one-layer shifted export
+   ! The valid plumes moved up one layer as a whole are a consistent export, accepted with the entrainment moved
+   ! up too. Shifting one of its four fields by one more layer, up or down, against the other three leaves every
+   ! value finite and nonnegative and the ground and top faces empty, so only continuity (or detrainment where
+   ! the plume has no flux) can reject it.
+   call shifted_export(0, 0)
+   call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
+   call check(ok .and. all(Eu(:,1) == eoshift(Eu_expected, -1)) .and. all(Ed(:,1) == eoshift(Ed_expected, -1)), &
+              'the valid plumes moved up one layer as a whole are accepted, Eu and Ed moved with them')
+   do field = 1, 4
+      do s = -1, 1, 2
+         call shifted_export(field, s)
+         interior = all(Mu >= 0.0_RKIND) .and. all(Du >= 0.0_RKIND) .and. all(Nd >= 0.0_RKIND) .and. &
+                    all(Dd >= 0.0_RKIND) .and. all(Mu(1,:) == 0.0_RKIND) .and. all(Mu(nz+1,:) == 0.0_RKIND) .and. &
+                    all(Nd(1,:) == 0.0_RKIND) .and. all(Nd(nz+1,:) == 0.0_RKIND)
+         Eu = 1.0_RKIND
+         Ed = 1.0_RKIND
+         call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
+         call check(interior .and. .not. ok .and. all(Eu == 0.0_RKIND) .and. all(Ed == 0.0_RKIND), &
+                    trim(fields(field))//' shifted one layer '//trim(merge('up  ', 'down', s < 0))// &
+                    ' against the rest of the export: rejected')
+      end do
+   end do
+
+   ! ---- the downdraft's tolerance, from both sides
+   ! tol = 1e-12*maxval(Nd) = 1.5e-12; Ed(1) = Dd(1) - Nd(2) = -x
+   call valid_plumes(Mu, Du, Nd, Dd)
+   Dd(1,1) = 1.0_RKIND - 1.01_RKIND*1.5e-12_RKIND
+   call expect_rejected('downdraft entrainment 1 percent past -1e-12*maxval(N) is rejected')
+   call valid_plumes(Mu, Du, Nd, Dd)
+   Dd(1,1) = 1.0_RKIND - 0.99_RKIND*1.5e-12_RKIND
+   call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
+   call check(ok .and. all(Ed(:,1) == Ed_expected) .and. all(Eu(:,1) == Eu_expected), &
+              'downdraft entrainment 1 percent inside -1e-12*maxval(N) is accepted as 0')
+
+   ! ---- the tolerance is each plume's own
+   ! A weak second updraft rooted in layer 4 detrains its flux 2**-10 in layer 5, short by 2**-49 (about 1.8e-15):
+   ! within the column's largest flux times 1e-12 (4e-12) but past the weak plume's own tolerance (about 9.8e-16),
+   ! so it is rejected. Short by 2**-51 (about 4.4e-16) it is within its own tolerance and accepted as 0.
+   call valid_plumes(Mu, Du, Nd, Dd)
+   Mu(5,2) = weak
+   Du(5,2) = weak - 2.0_RKIND**(-49)
+   call expect_rejected('a weak updraft past its own tolerance is rejected, though within the strong one''s')
+   call valid_plumes(Mu, Du, Nd, Dd)
+   Mu(5,2) = weak
+   Du(5,2) = weak - 2.0_RKIND**(-51)
+   call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
+   call check(ok .and. all(Eu(:,1) == Eu_expected) .and. Eu(4,2) == weak .and. &
+              all(Eu([1,2,3,5,6,7,8,9,10],2) == 0.0_RKIND), &
+              'a weak updraft within its own tolerance is accepted, its roundoff entrainment as 0')
+
    ! ---- held operator: activity
    do k = 1, nz
       m_d(k) = 100.0_RKIND + 10.0_RKIND*k
@@ -151,6 +223,24 @@ program test_cu_gas
    call cu_gas_apply(3, dt, m_d, qa)
    call check(all(transfer(qa, [0_I8KIND]) == transfer(q0, [0_I8KIND])), 'an invalid column is stored as zero')
    call check(.not. cu_gas_active(4), 'a column never stored is inactive')
+   ! a NaN on a face below any flux: the activity of an invalid export must never compare it
+   call valid_plumes(Mu, Du, Nd, Dd)
+   call cu_gas_cache_store_column(3, Mu, Du, Nd, Dd, ok)
+   Mu(2,1) = ieee_value(1.0_RKIND, ieee_quiet_nan)
+   call cu_gas_cache_store_column(3, Mu, Du, Nd, Dd, ok)
+   call check(.not. ok .and. .not. cu_gas_active(3), 'a NaN export is stored as invalid and inactive, without a trap')
+
+   ! ---- held operator: plumes that do not match the cache (nz levels, two updrafts, one downdraft)
+   ! each replaces the active column 2, which is then stored empty and inactive
+   call valid_plumes(Mu, Du, Nd, Dd)
+   call store_mismatch(Mu(1:nz,:), Du, Nd, Dd, 'updraft flux on layers instead of faces')
+   call store_mismatch(Mu, Du, Nd(1:nz,:), Dd, 'downdraft flux on layers instead of faces')
+   call store_mismatch(Mu, Mu, Nd, Dd, 'updraft detrainment on faces instead of layers')
+   call store_mismatch(Mu, Du, Nd, Nd, 'downdraft detrainment on faces instead of layers')
+   call store_mismatch(Mu(:,1:1), Du(:,1:1), Nd, Dd, 'one updraft for a cache of two')
+   call store_mismatch(Mu(:,1:1), Du, Nd, Dd, 'updraft flux and detrainment for different numbers of plumes')
+   call store_mismatch(Mu, Du, Nd0, Dd0, 'no downdraft for a cache of one')
+   call store_mismatch(Mu, Du, Nd, Dd0, 'downdraft flux and detrainment for different numbers of plumes')
 
    ! ---- held operator: apply is pbl_edmf_column on cu_gas_operator's output
    call valid_plumes(Mu, Du, Nd, Dd)
@@ -162,9 +252,40 @@ program test_cu_gas
    call cu_gas_apply(1, dt, m_d, qa)
    call check(all(transfer(qa, [0_I8KIND]) == transfer(qb, [0_I8KIND])), 'cu_gas_apply is pbl_edmf_column, bitwise')
 
+   ! ---- held operator on thin upper layers at a 720-s step
+   ! m_d falls from 1000 to 10 kg m-2 over the column, so the largest Courant number, 54.3, is in layer 7, where
+   ! the updraft detrains: 55 substeps
+   do k = 1, nz
+      m_thin(k) = 1000.0_RKIND*100.0_RKIND**(-real(k - 1, RKIND)/real(nz - 1, RKIND))
+      qt0(:,k) = [1.0e-9_RKIND*k, 5.0e-8_RKIND*exp(-0.5_RKIND*(k - 2)**2), 3.0e-9_RKIND, 0.0_RKIND]
+   end do
+   qtb = qt0
+   call pbl_edmf_column(dt_thin, m_thin, Mu, Eu, Nd, Ed, qtb, nsub, ok)
+   call check(ok .and. nsub == 55, 'thin upper layers at 720 s: the stored plumes need 55 substeps')
+   qta = qt0
+   call cu_gas_apply(1, dt_thin, m_thin, qta)
+   call check(all(transfer(qta, [0_I8KIND]) == transfer(qtb, [0_I8KIND])), &
+              'thin upper layers: cu_gas_apply is pbl_edmf_column, bitwise')
+   worst = 0.0_RKIND
+   do n = 1, 4
+      worst = max(worst, relative_mass_residual(m_thin, qt0(n,:), qta(n,:)))
+   end do
+   call check(worst <= 1.0e-12_RKIND, 'thin upper layers: mass residual per call <= 1e-12')
+   ok = all(abs(qta(3,:) - qt0(3,:)) <= 1.0e-20_RKIND + 1.0e-12_RKIND*qt0(3,:)) .and. all(qta(4,:) == 0.0_RKIND)
+   do n = 1, 4
+      ok = ok .and. all(qta(n,:) >= -(1.0e-20_RKIND + 1.0e-12_RKIND*maxval(qt0(n,:))))
+   end do
+   call check(ok, 'thin upper layers: nonnegative, uniform profile unchanged, zero species exactly zero')
+
+   ! ---- every column stored since the last refresh
+   call check(.not. cu_gas_cache_complete(), 'with a column never stored the cache is not complete')
+   call cu_gas_cache_store_column(4, 0.0_RKIND*Mu, 0.0_RKIND*Du, 0.0_RKIND*Nd, 0.0_RKIND*Dd, ok)
+   call check(ok .and. cu_gas_cache_complete(), 'with every column stored the cache is complete')
+
    ! ---- refresh stamp
    call check(cu_gas_refresh_time() == -1.0_RKIND, 'never refreshed: refresh time is -1')
    call cu_gas_cache_refreshed(600.0_RKIND, 1800.0_RKIND)
+   call check(.not. cu_gas_cache_complete(), 'a refresh clears the marks: the cache is not complete after it')
    call cu_gas_begin_step(600.0_RKIND)
    call cu_gas_begin_step(600.0_RKIND)
    call cu_gas_begin_step(600.0_RKIND)
@@ -378,6 +499,108 @@ program test_cu_gas
    qtd(1) = 1.0_RKIND
    call expect_adapter_rejected('new Tiedtke: downdraft water of 1 on a face with flux is rejected')
 
+   ! ---- new Tiedtke's columns in the cache, and the census of a refresh
+   ! column 1 deep, with the downdraft closed at the lowest half level (detrd(1) = 1/4, one closure); column 2
+   ! shallow (no downdraft); column 3 mid-level (an updraft detraining in layer 3); column 4 without convection
+   call cu_gas_cache_setup(na, 4, 1, 1)
+   call cu_gas_census(counts)
+   call check(all(counts == 0), 'census before the first refresh: zero')
+   call hand_export()
+   detrd(1) = 0.25_RKIND
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(ok .and. cu_gas_active(1), 'new Tiedtke, deep column with one closure: stored and active')
+   call hand_export()
+   mfd = 0.0_RKIND
+   detrd = 0.0_RKIND
+   call cu_gas_cache_store_ntiedtke_column(2, 2, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(ok .and. cu_gas_active(2), 'new Tiedtke, shallow column: stored and active')
+   call hand_export()
+   mfu = [1.0_RKIND, 1.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   detru = [0.0_RKIND, 0.0_RKIND, 1.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   mfd = 0.0_RKIND
+   detrd = 0.0_RKIND
+   call cu_gas_cache_store_ntiedtke_column(3, 3, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(ok .and. cu_gas_active(3), 'new Tiedtke, mid-level column: stored and active')
+   call check(.not. cu_gas_cache_complete(), 'new Tiedtke: with column 4 not yet stored the cache is not complete')
+   mfu = 0.0_RKIND
+   detru = 0.0_RKIND
+   call cu_gas_cache_store_ntiedtke_column(4, 0, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(ok .and. .not. cu_gas_active(4) .and. cu_gas_cache_complete(), &
+              'new Tiedtke, column without convection: stored, inactive, and the cache is complete')
+   call cu_gas_census(counts)
+   call check(all(counts == 0), 'census before the refresh: still the last refresh''s (zero)')
+   ! the deep column's operator is the closed dry hand export
+   hand_closed: block
+      real(RKIND) :: Mu6(na+1,1), Du6(na,1), Nd6(na+1,1), Dd6(na,1), Eu6(na,1), Ed6(na,1)
+      real(RKIND) :: m6(na), q6(nt,na), r6(nt,na)
+      call hand_export()
+      detrd(1) = 0.25_RKIND
+      call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu6, Du6, Nd6, Dd6, nclosed, ok)
+      call cu_gas_operator(Mu6, Du6, Nd6, Dd6, Eu6, Ed6, ok)
+      m6 = m_d(1:na)
+      q6 = q0(:,1:na)
+      r6 = q6
+      call pbl_edmf_column(dt, m6, Mu6, Eu6, Nd6, Ed6, r6, nsub, ok)
+      call cu_gas_apply(1, dt, m6, q6)
+      call check(ok .and. all(transfer(q6, [0_I8KIND]) == transfer(r6, [0_I8KIND])), &
+                 'new Tiedtke: the stored operator is the adapter''s, then cu_gas_operator''s, bitwise')
+   end block hand_closed
+   call cu_gas_cache_refreshed(0.0_RKIND, 720.0_RKIND)
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 1, 1, 1, 1]), &
+              'census of the refresh: 4 columns stored, 1 deep, 1 shallow, 1 mid-level, 1 layer closed')
+   call check(.not. cu_gas_cache_complete(), 'new Tiedtke: after the refresh no column is marked stored')
+   ! the next refresh's census replaces it: every column stored again without convection
+   mfu = 0.0_RKIND
+   mfd = 0.0_RKIND
+   detru = 0.0_RKIND
+   detrd = 0.0_RKIND
+   do k = 1, 4
+      call cu_gas_cache_store_ntiedtke_column(k, 0, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   end do
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 1, 1, 1, 1]), 'census between refreshes: the last refresh''s')
+   call cu_gas_cache_refreshed(720.0_RKIND, 720.0_RKIND)
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 0, 0, 0, 0]) .and. .not. any([(cu_gas_active(k), k = 1, 4)]), &
+              'census of the next refresh: 4 columns, no convection, nothing active')
+
+   ! the updraft's detrainment exported one layer up: the adapter closes layers 3 and 5 (two closures) and
+   ! returns detrainment above the updraft's top face, which the store rejects
+   call hand_export()
+   detru = eoshift(detru, -1)
+   call adapt()
+   call check(ok .and. nclosed == 2 .and. Du1(6,1) > 0.0_RKIND .and. all(Mu1(6:7,1) == 0.0_RKIND), &
+              'new Tiedtke, updraft detrainment one layer up: the adapter closes two layers and detrains above '// &
+              'the updraft')
+   call hand_export()
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(ok .and. cu_gas_active(1), 'new Tiedtke: column 1 stored active again')
+   detru = eoshift(detru, -1)
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(.not. ok .and. .not. cu_gas_active(1), &
+              'new Tiedtke, updraft detrainment one layer up: rejected by the store, inactive')
+
+   ! exports that do not match the cache, and a NaN export: invalid and inactive
+   call hand_export()
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu(1:na-1), mfd(1:na-1), detru(1:na-1), detrd(1:na-1), &
+                                           qtu(1:na-1), qtd(1:na-1), qv(1:na-1), ok)
+   call check(.not. ok .and. .not. cu_gas_active(1), 'new Tiedtke: an export with one layer too few is rejected')
+   call hand_export()
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   mfu(1) = ieee_value(1.0_RKIND, ieee_quiet_nan)
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(.not. ok .and. .not. cu_gas_active(1), 'new Tiedtke: a NaN export is stored as invalid and inactive')
+   call cu_gas_finalize()
+   call cu_gas_census(counts)
+   call check(all(counts == 0), 'finalize clears the census')
+   call cu_gas_cache_setup(na, 2, 1, 0)
+   call hand_export()
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(.not. ok .and. .not. cu_gas_active(1), 'new Tiedtke: a cache without downdrafts rejects the column')
+   call cu_gas_finalize()
+
    call finish('test_cu_gas')
 
 contains
@@ -404,6 +627,47 @@ contains
       call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok)
       call check(.not. ok .and. all(Eu == 0.0_RKIND) .and. all(Ed == 0.0_RKIND), name)
    end subroutine expect_rejected
+
+   ! The valid plumes moved up one layer as a whole; then field 1 to 4 (Mu, Du, Nd, Dd) shifted one more layer
+   ! up (s = -1) or down (s = 1) against the other three. Field 0 shifts nothing more.
+   subroutine shifted_export(field, s)
+      integer, intent(in) :: field, s
+
+      call valid_plumes(Mu, Du, Nd, Dd)
+      Mu = eoshift(Mu, -1, dim=1)
+      Du = eoshift(Du, -1, dim=1)
+      Nd = eoshift(Nd, -1, dim=1)
+      Dd = eoshift(Dd, -1, dim=1)
+      select case (field)
+      case (1)
+         Mu = eoshift(Mu, s, dim=1)
+      case (2)
+         Du = eoshift(Du, s, dim=1)
+      case (3)
+         Nd = eoshift(Nd, s, dim=1)
+      case (4)
+         Dd = eoshift(Dd, s, dim=1)
+      end select
+   end subroutine shifted_export
+
+   ! Store the valid plumes in column 2, active, then plumes that do not match the cache: rejected, and stored
+   ! empty and inactive, so that applying the column changes nothing.
+   subroutine store_mismatch(Mx, Dx, Ny, Dy, name)
+      real(RKIND), intent(in) :: Mx(:,:), Dx(:,:), Ny(:,:), Dy(:,:)
+      character(len=*), intent(in) :: name
+      real(RKIND) :: Mv(nz+1,2), Dv(nz,2), Nv(nz+1,1), Dw(nz,1)
+      logical :: active_before
+
+      call valid_plumes(Mv, Dv, Nv, Dw)
+      call cu_gas_cache_store_column(2, Mv, Dv, Nv, Dw, ok)
+      active_before = ok .and. cu_gas_active(2)
+      call cu_gas_cache_store_column(2, Mx, Dx, Ny, Dy, ok)
+      qa = q0
+      call cu_gas_apply(2, dt, m_d, qa)
+      call check(active_before .and. .not. ok .and. .not. cu_gas_active(2) .and. &
+                 all(transfer(qa, [0_I8KIND]) == transfer(q0, [0_I8KIND])), &
+                 'plumes that do not match the cache, '//name//': rejected, stored empty and inactive')
+   end subroutine store_mismatch
 
    ! New Tiedtke's exports as the wrapper gives them, index k from the ground: fluxes and plume water on the top
    ! face of layer k, the updraft's detrainment in layer k and the downdraft's in layer k+1. Dry, with an

@@ -11,9 +11,15 @@ reduced over ranks:
       dt=<s>
 
 t is the model time since the start of the run, refresh the model time of the
-PBL call that built the operator, dt the time step the tendency used.
+PBL call that built the operator, dt the time step the tendency used. CU lines
+have the same form. With convective transport the model also writes one census
+line per step, with the plume census of the held operator's refresh summed over
+ranks:
 
-Checks on the PBL lines:
+  [transport] census CU t=<s> refresh=<s> columns=<columns stored> deep=<n>
+      shallow=<n> midlevel=<n> closed=<detrainments the adapter closed>
+
+Checks on the lines of --process (PBL by default):
   - every numeric field is finite (gfortran's MAX/MIN reductions drop NaN, so
     a NaN may show only in the masses, the increment and rel);
   - |after - before - increment| <= --max-rel * max(|before|, |after|): the
@@ -28,9 +34,16 @@ Checks on the PBL lines:
     at or after each interval, so the interval need not be a multiple of dt);
   - with --min-q, qmin >= that floor.
 
-Usage: check_transport_budget.py LOG [--expect-gases N] [--expect-steps N]
-           [--dt S] [--interval S] [--max-rel 1e-12] [--max-residual 1e-12]
-           [--min-q Q] [--json OUT]
+Checks on the census lines, with --process CU:
+  - every step with CU budget lines has exactly one census line;
+  - with --expect-types, each of deep, shallow and mid-level convection is
+    counted on at least one census line of the run;
+  - with --max-closed N, no census line counts more than N closures.
+
+Usage: check_transport_budget.py LOG [--process {PBL,CU}] [--expect-gases N]
+           [--expect-steps N] [--dt S] [--interval S] [--max-rel 1e-12]
+           [--max-residual 1e-12] [--min-q Q] [--expect-types] [--max-closed N]
+           [--json OUT]
 """
 import argparse
 import json
@@ -45,8 +58,12 @@ LINE = re.compile(
     r"before=(?P<before>\S+) after=(?P<after>\S+) increment=(?P<increment>\S+) rel=(?P<rel>\S+) "
     r"residual=(?P<residual>\S+) qmin=(?P<qmin>\S+) qmax=(?P<qmax>\S+) columns=(?P<columns>\d+) "
     r"refresh=(?P<refresh>\S+) dt=(?P<dt>\S+)")
+CENSUS = re.compile(
+    r"\[transport\] census CU t=(?P<t>\S+) refresh=(?P<refresh>\S+) columns=(?P<columns>\d+) deep=(?P<deep>\d+) "
+    r"shallow=(?P<shallow>\d+) midlevel=(?P<midlevel>\d+) closed=(?P<closed>\d+)")
 TIME_TOL = 1.0e-6   # [s]; model times are exact multiples of the step
 NUMERIC = ("t", "before", "after", "increment", "rel", "residual", "qmin", "qmax", "refresh", "dt")
+TYPES = {"deep": "deep", "shallow": "shallow", "midlevel": "mid-level"}
 
 
 def parse(text):
@@ -57,6 +74,12 @@ def parse(text):
         row.update(process=m["process"], gas=int(m["gas"]), scalar=int(m["scalar"]), columns=int(m["columns"]))
         rows.append(row)
     return rows
+
+
+def parse_census(text):
+    """Census records (dicts) of every CU census line in the log text, in order."""
+    return [{k: (float(v) if k in ("t", "refresh") else int(v)) for k, v in m.groupdict().items()}
+            for m in CENSUS.finditer(text)]
 
 
 def build_parser():
@@ -70,16 +93,48 @@ def build_parser():
     ap.add_argument("--max-rel", type=float, default=1.0e-12)
     ap.add_argument("--max-residual", type=float, default=1.0e-12)
     ap.add_argument("--min-q", type=float)
+    ap.add_argument("--expect-types", action="store_true",
+                    help="each of deep, shallow and mid-level convection seen at least once (--process CU)")
+    ap.add_argument("--max-closed", type=int, help="at most N closures on every census line (--process CU)")
     ap.add_argument("--json", type=Path)
     return ap
 
 
-def check(rows, args):
-    """(failures, summary) for the budget rows of args.process."""
+def check_census(census, steps, args):
+    """(failures, summary) for the CU census records, given the model times of the CU budget steps."""
+    failures = []
+    times = [c["t"] for c in census]
+    for t in sorted(steps):
+        n = sum(abs(s - t) <= TIME_TOL for s in times)
+        if n != 1:
+            failures.append(f"t={t:g}: {n} census lines, expected one")
+    for option, wanted in (("--expect-types", args.expect_types), ("--max-closed", args.max_closed is not None)):
+        if wanted and not census:
+            failures.append(f"{option}: no CU census lines in the log")
+    if args.expect_types:
+        for key, name in TYPES.items():
+            if census and not any(c[key] > 0 for c in census):
+                failures.append(f"no {name} convection on any census line")
+    if args.max_closed is not None:
+        for c in census:
+            if c["closed"] > args.max_closed:
+                failures.append(f"t={c['t']:g}: census closed={c['closed']} exceeds --max-closed {args.max_closed}")
+    summary = {"lines": len(census)}
+    if census:
+        summary.update(max={key: max(c[key] for c in census) for key in TYPES},
+                       max_closed=max(c["closed"] for c in census),
+                       columns=sorted({c["columns"] for c in census}))
+    return failures, summary
+
+
+def check(rows, args, census=()):
+    """(failures, summary) for the budget rows of args.process and, for CU, the census records."""
     rows = [r for r in rows if r["process"] == args.process]
     failures = []
+    if args.process != "CU" and (args.expect_types or args.max_closed is not None):
+        failures.append("--expect-types and --max-closed apply to the census of --process CU")
     if not rows:
-        return [f"no {args.process} budget lines in the log"], {"lines": 0, "steps": 0}
+        return failures + [f"no {args.process} budget lines in the log"], {"lines": 0, "steps": 0}
     by_step = defaultdict(list)
     for r in rows:
         by_step[r["t"]].append(r["gas"])
@@ -135,12 +190,16 @@ def check(rows, args):
         "dt": sorted({r["dt"] for r in rows}),
         "refresh_times": sorted({r["refresh"] for r in rows}),
     }
+    if args.process == "CU":
+        census_failures, summary["census"] = check_census(list(census), by_step, args)
+        failures += census_failures
     return failures, summary
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    failures, summary = check(parse(args.log.read_text()), args)
+    text = args.log.read_text()
+    failures, summary = check(parse(text), args, parse_census(text))
     summary["failures"] = failures
     if args.json:
         args.json.write_text(json.dumps(summary, indent=1) + "\n")
@@ -148,9 +207,12 @@ def main(argv=None):
         print(f"FAIL {f}")
     if len(failures) > 20:
         print(f"FAIL ... {len(failures) - 20} more")
+    census = summary.get("census", {})
+    census_text = (f", {census['lines']} census lines, at most {census.get('max_closed', 0)} closures"
+                   if census else "")
     print(f"{'PASS' if not failures else 'FAIL'}: transport budget, {summary['lines']} lines over "
           f"{summary['steps']} steps, max |rel| {summary.get('max_abs_rel', 0):.2e}, "
-          f"max column residual {summary.get('max_residual', 0):.2e}")
+          f"max column residual {summary.get('max_residual', 0):.2e}{census_text}")
     return 0 if not failures else 1
 
 

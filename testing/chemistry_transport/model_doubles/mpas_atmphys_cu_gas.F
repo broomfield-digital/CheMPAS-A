@@ -6,7 +6,7 @@
 !              layer 10, with compensating subsidence (pbl_edmf_column)
 !   otherwise  disabled (the production behaviour before a scheme exports plumes)
 !check_realized_increment.py predicts the realized increments independently, applying this leg after the PBL
-!double's.
+!double's. The double stores no scheme's columns, so its plume census is zero in every mode.
  module mpas_atmphys_cu_gas
  use mpas_kind_types,only: RKIND,StrKIND
  use mpas_derived_types,only: block_type
@@ -17,7 +17,7 @@
  implicit none
  private
  public:: cu_gas_init,cu_gas_enabled,cu_gas_active,cu_gas_apply,cu_gas_finalize,cu_gas_begin_step, &
-         cu_gas_refresh_time
+         cu_gas_refresh_time,cu_gas_census
 !the rest of the production interface, as no-ops (the double applies its own known operator):
  public:: cu_gas_operator,cu_gas_cache_setup,cu_gas_cache_store_column,cu_gas_cache_refreshed
 
@@ -97,6 +97,11 @@
  real(kind=RKIND) function cu_gas_refresh_time()
  cu_gas_refresh_time = -1._RKIND
  end function cu_gas_refresh_time
+
+ subroutine cu_gas_census(counts)
+ integer,intent(out),dimension(5):: counts
+ counts(:) = 0
+ end subroutine cu_gas_census
 
  subroutine cu_gas_finalize
  mode = MODE_OFF

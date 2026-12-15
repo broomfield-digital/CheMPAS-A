@@ -1,14 +1,43 @@
 #!/usr/bin/env python3
-"""Self-test for check_realized_increment.py's convective prediction (plain asserts)."""
+"""Self-test for check_realized_increment.py's convective prediction and its report (plain asserts)."""
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
+from netCDF4 import Dataset
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_realized_increment as cri  # noqa: E402
 
 COLUMNS = Path(__file__).resolve().parent / "columns"
+
+
+def write_run(run_dir, nz=4):
+    """A one-cell run at rest with one transported gas that does not change in its one 3-s step, as the model
+    writes it with both test doubles off; returns the init file."""
+    run_dir.mkdir()
+    (run_dir / "log.atmosphere.0000.out").write_text("[MUSICA] transport: NO -> scalars(7)\n")
+    with Dataset(run_dir / "output.nc", "w") as ds:
+        for name, size in (("Time", 2), ("nCells", 1), ("nEdges", 1), ("nVertLevels", nz), ("nVertLevelsP1", nz + 1),
+                           ("StrLen", 64)):
+            ds.createDimension(name, size)
+        xtime = np.full((2, 64), b" ", dtype="S1")       # blank-padded, as MPAS writes it
+        for i, text in enumerate(("0001-01-01_00:00:00", "0001-01-01_00:00:03")):
+            xtime[i, :len(text)] = list(text)
+        ds.createVariable("xtime", "S1", ("Time", "StrLen"))[:] = xtime
+        ds.createVariable("zz", "f8", ("nCells", "nVertLevels"))[:] = 1.0
+        ds.createVariable("zgrid", "f8", ("nCells", "nVertLevelsP1"))[:] = 100.0 * np.arange(nz + 1)
+        ds.createVariable("rho_zz", "f8", ("Time", "nCells", "nVertLevels"))[:] = 1.0
+        ds.createVariable("qNO", "f8", ("Time", "nCells", "nVertLevels"))[:] = 1.0e-9
+        ds.createVariable("w", "f8", ("Time", "nCells", "nVertLevelsP1"))[:] = 0.0
+        ds.createVariable("u", "f8", ("Time", "nEdges", "nVertLevels"))[:] = 0.0
+    init = run_dir.parent / "init.nc"
+    with Dataset(init, "w") as ds:
+        ds.createDimension("nVertLevels", nz)
+        ds.createVariable("rdzw", "f8", ("nVertLevels",))[:] = 0.01
+    return init
 
 
 def read_fixture(path):
@@ -64,6 +93,40 @@ def test_cu_source_uses_its_own_rate():
     m_d = np.full(q.shape, 500.0)
     r = cri.requested(q, "off", "source", 3, k, m_d, 2.0)
     assert np.allclose(r, 2.0 * cri.S1 * 3 * (1.0 + 0.5 * np.cos(k)), rtol=1e-15, atol=0.0)
+
+
+def test_report_written_in_the_run_directory_by_default():
+    with tempfile.TemporaryDirectory() as tmp:
+        run = Path(tmp) / "run"
+        init = write_run(run)
+        assert cri.main([str(run), "--mode", "off", "--init", str(init)]) == 0
+        report = json.loads((run / "realized_increment.json").read_text())
+        assert report["result"] == "PASS" and len(report["steps"]) == 1, report
+
+
+def test_report_written_to_json_out():
+    with tempfile.TemporaryDirectory() as tmp:
+        run, out = Path(tmp) / "run", Path(tmp) / "elsewhere.json"
+        init = write_run(run)
+        assert cri.main([str(run), "--mode", "off", "--init", str(init), "--json", str(out)]) == 0
+        assert json.loads(out.read_text())["result"] == "PASS"
+        assert not (run / "realized_increment.json").exists()
+
+
+def test_existing_report_is_not_overwritten():
+    with tempfile.TemporaryDirectory() as tmp:
+        run, out = Path(tmp) / "run", Path(tmp) / "elsewhere.json"
+        init = write_run(run)
+        earlier = run / "realized_increment.json"
+        earlier.write_text("earlier report\n")
+        out.write_text("earlier report\n")
+        for args in ([], ["--fresh-against", str(run)]):
+            assert cri.main([str(run), "--mode", "diffusion", "--init", str(init), *args]) == 2, args
+        assert cri.main([str(run), "--mode", "off", "--init", str(init), "--json", str(out)]) == 2
+        assert earlier.read_text() == "earlier report\n" and out.read_text() == "earlier report\n"
+        # a report elsewhere leaves the earlier one alone
+        assert cri.main([str(run), "--mode", "off", "--init", str(init), "--json", str(Path(tmp) / "new.json")]) == 0
+        assert earlier.read_text() == "earlier report\n"
 
 
 if __name__ == "__main__":

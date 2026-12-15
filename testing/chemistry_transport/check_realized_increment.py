@@ -42,8 +42,12 @@ with transport off. A stale implementation that diffused the pre-chemistry
 state would give q_off(t1) + D(q(t0)) - q(t0); its error is reported and must
 exceed the tolerance, so the check discriminates.
 
+The JSON report goes to --json OUT, by default RUN_DIR/realized_increment.json.
+An existing report is never overwritten: the checker then exits with status 2
+before reading the run.
+
 Usage: check_realized_increment.py RUN_DIR --mode {source,diffusion,off} [--cu-mode {source,plume,off}]
-                                   --init INIT_FILE [--column-only | --fresh-against OFF_RUN]
+                                   --init INIT_FILE [--column-only | --fresh-against OFF_RUN] [--json OUT]
 """
 import argparse
 import json
@@ -204,7 +208,7 @@ def check_fresh(args):
             failures.append("chemistry changed nothing; the freshness check needs active photolysis")
     report["result"] = "PASS" if not failures else "FAIL"
     report["failures"] = failures
-    (args.run_dir / "realized_increment.json").write_text(json.dumps(report, indent=1))
+    write_report(args.json, report)
     worst = max(e["excess_fresh"] for e in report["species"].values())
     stale = min(e["excess_if_stale"] for e in report["species"].values() if e["chemistry_change"] > 0)
     print(f"{report['result']} {args.run_dir.name}: first step uses the post-chemistry state "
@@ -214,7 +218,13 @@ def check_fresh(args):
     return 0 if not failures else 1
 
 
-def main():
+def write_report(path, report):
+    """Write the JSON report to a new file; never replace an earlier one."""
+    with open(path, "x") as f:
+        f.write(json.dumps(report, indent=1))
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run_dir", type=Path)
     ap.add_argument("--mode", choices=("source", "diffusion", "off"), required=True)
@@ -224,7 +234,14 @@ def main():
                     help="check only the column tracer-mass budget (state not at rest)")
     ap.add_argument("--fresh-against", type=Path,
                     help="matching run with transport off: check the first step uses the post-chemistry state")
-    args = ap.parse_args()
+    ap.add_argument("--json", type=Path,
+                    help="JSON report, which must not exist yet (default: RUN_DIR/realized_increment.json)")
+    args = ap.parse_args(argv)
+    if args.json is None:
+        args.json = args.run_dir / "realized_increment.json"
+    if args.json.exists():
+        print(f"{args.json} exists; an earlier report is never overwritten (give a new --json)", file=sys.stderr)
+        return 2
     if args.fresh_against:
         return check_fresh(args)
 
@@ -288,7 +305,7 @@ def main():
         failures.append("the reversed order PBL(CU(q)) would also pass; check not discriminating")
     report["result"] = "PASS" if not failures else "FAIL"
     report["failures"] = failures
-    (args.run_dir / "realized_increment.json").write_text(json.dumps(report, indent=1))
+    write_report(args.json, report)
     entries = [e for s in report["steps"] for e in s["species"].values()]
     worst_mass = max(e["column_mass_error_relative"] for e in entries)
     layer = ("column budget only" if args.column_only else

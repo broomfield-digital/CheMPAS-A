@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Self-test for check_transport_budget.py (plain asserts; run: python test_check_transport_budget.py)."""
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -13,11 +15,29 @@ def fmt(x):
 
 
 def line(t, gas, rel=1.0e-16, residual=1.0e-16, refresh=None, dt=3.0, columns=28080, qmin=0.0,
-         before=1.0e6, after=1.0e6, increment=1.0e-10, qmax=1.0e-8):
+         before=1.0e6, after=1.0e6, increment=1.0e-10, qmax=1.0e-8, process="PBL"):
     refresh = t if refresh is None else refresh
-    return (f" [transport] budget PBL t={fmt(t)} gas={gas} scalar={10 + gas} before={fmt(before)} "
+    return (f" [transport] budget {process} t={fmt(t)} gas={gas} scalar={10 + gas} before={fmt(before)} "
             f"after={fmt(after)} increment={fmt(increment)} rel={fmt(rel)} residual={fmt(residual)} "
             f"qmin={fmt(qmin)} qmax={fmt(qmax)} columns={columns} refresh={fmt(refresh)} dt={fmt(dt)}")
+
+
+def census(t, refresh=None, columns=40962, deep=0, shallow=0, midlevel=0, closed=0):
+    """A census line as the model writes it (es25.16e3 for t and refresh)."""
+    refresh = t if refresh is None else refresh
+    return (f" [transport] census CU t={t:.16E}".replace("E+", "E+0").replace("E-", "E-0") +
+            f" refresh={refresh:.16E}".replace("E+", "E+0").replace("E-", "E-0") +
+            f" columns={columns} deep={deep} shallow={shallow} midlevel={midlevel} closed={closed}")
+
+
+def cu_log(types=((3, 1, 2),) * 3, closed=(0, 0, 0), gases=3, dt=720.0):
+    """CU budget lines and one census line per step; types[s] = (deep, shallow, midlevel) at step s."""
+    rows = []
+    for s, ((deep, shallow, midlevel), c) in enumerate(zip(types, closed)):
+        t = s * dt
+        rows += [line(t, g, dt=dt, process="CU") for g in range(1, gases + 1)]
+        rows.append(census(t, deep=deep, shallow=shallow, midlevel=midlevel, closed=c))
+    return "\n".join(["some other log line"] + rows) + "\n"
 
 
 def log(steps=3, gases=3, interval=3.0, dt=3.0, **override):
@@ -31,7 +51,7 @@ def log(steps=3, gases=3, interval=3.0, dt=3.0, **override):
 
 
 def run(text, *args):
-    return ctb.check(ctb.parse(text), ctb.build_parser().parse_args(["LOG", *args]))
+    return ctb.check(ctb.parse(text), ctb.build_parser().parse_args(["LOG", *args]), ctb.parse_census(text))
 
 
 def test_valid_log_passes():
@@ -126,6 +146,93 @@ def test_absent_gas_passes():
 def test_no_lines_fails():
     failures, _ = run("nothing here\n")
     assert failures, "an empty log must fail"
+
+
+def test_census_lines_are_parsed():
+    rows = ctb.parse_census(census(720.0, refresh=0.0, columns=40962, deep=310, shallow=1205, midlevel=17,
+                                   closed=4) + "\n" + line(720.0, 1, process="CU") + "\n")
+    assert rows == [{"t": 720.0, "refresh": 0.0, "columns": 40962, "deep": 310, "shallow": 1205, "midlevel": 17,
+                     "closed": 4}], rows
+
+
+def test_census_is_not_a_budget_line():
+    assert ctb.parse(census(0.0, deep=1) + "\n") == []
+
+
+def test_cu_log_with_census_passes():
+    failures, summary = run(cu_log(), "--process", "CU", "--expect-gases", "3", "--expect-steps", "3", "--dt", "720",
+                            "--expect-types", "--max-closed", "0")
+    assert failures == [], failures
+    assert summary["census"]["lines"] == 3 and summary["census"]["max_closed"] == 0, summary
+    assert summary["census"]["max"] == {"deep": 3, "shallow": 1, "midlevel": 2}, summary
+    assert summary["census"]["columns"] == [40962], summary
+
+
+def test_cu_step_without_census_fails():
+    text = "\n".join(l for l in cu_log().splitlines() if "census" not in l or "t=7.2" not in l) + "\n"
+    failures, _ = run(text, "--process", "CU")
+    assert any("census" in f and "t=720" in f for f in failures), failures
+
+
+def test_two_census_lines_in_one_step_fail():
+    failures, _ = run(cu_log() + census(0.0, deep=1) + "\n", "--process", "CU")
+    assert any("census" in f and "t=0" in f for f in failures), failures
+
+
+def test_census_ignored_for_pbl():
+    text = log() + census(0.0, deep=1) + "\n"
+    failures, _ = run(text, "--expect-gases", "3", "--expect-steps", "3")
+    assert failures == [], failures
+
+
+def test_type_never_seen_fails():
+    # mid-level convection is never active in the run
+    failures, _ = run(cu_log(types=((3, 1, 0),) * 3), "--process", "CU", "--expect-types")
+    assert any("mid-level" in f for f in failures), failures
+    assert not any("deep" in f or "shallow" in f for f in failures), failures
+
+
+def test_type_seen_in_one_step_passes():
+    failures, _ = run(cu_log(types=((3, 1, 0), (2, 0, 1), (4, 2, 0))), "--process", "CU", "--expect-types")
+    assert failures == [], failures
+
+
+def test_types_not_expected_by_default():
+    failures, _ = run(cu_log(types=((0, 0, 0),) * 3), "--process", "CU")
+    assert failures == [], failures
+
+
+def test_closed_over_the_limit_fails():
+    failures, _ = run(cu_log(closed=(0, 3, 1)), "--process", "CU", "--max-closed", "2")
+    assert any("closed" in f and "t=720" in f for f in failures), failures
+    assert len([f for f in failures if "closed" in f]) == 1, failures
+
+
+def test_closed_at_the_limit_passes():
+    failures, _ = run(cu_log(closed=(0, 2, 1)), "--process", "CU", "--max-closed", "2")
+    assert failures == [], failures
+
+
+def test_census_options_without_census_lines_fail():
+    text = "\n".join(l for l in cu_log().splitlines() if "census" not in l) + "\n"
+    for option in (["--expect-types"], ["--max-closed", "0"]):
+        failures, _ = run(text, "--process", "CU", *option)
+        assert any(option[0] in f and "no CU census lines" in f for f in failures), (option, failures)
+
+
+def test_census_options_need_process_cu():
+    failures, _ = run(log() + census(0.0, deep=1) + "\n", "--expect-types")
+    assert any("--process CU" in f for f in failures), failures
+
+
+def test_main_writes_the_census_to_json():
+    with tempfile.TemporaryDirectory() as tmp:
+        path, out = Path(tmp) / "log.atmosphere.0000.out", Path(tmp) / "budget.json"
+        path.write_text(cu_log(closed=(0, 1, 0)))
+        assert ctb.main([str(path), "--process", "CU", "--expect-types", "--max-closed", "1", "--json", str(out)]) == 0
+        summary = json.loads(out.read_text())
+        assert summary["census"]["max_closed"] == 1 and summary["failures"] == [], summary
+        assert ctb.main([str(path), "--process", "CU", "--max-closed", "0"]) == 1
 
 
 if __name__ == "__main__":
