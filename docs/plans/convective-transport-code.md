@@ -137,6 +137,11 @@ sequenceDiagram
 
 ## 6 · 🟢 Planned convective code
 
+C2 has landed, and the [C3 plan](convective-transport.md#c3-plan-new-tiedtke)
+fixes the new-Tiedtke interfaces: the store routine, the capability table,
+the export's plume water and the moist-to-dry rule. Where a sketch below
+differs, the plan governs until C3 is recorded here.
+
 ### 6.1 Namelist option
 
 ```xml

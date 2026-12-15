@@ -2,7 +2,8 @@
 
 Status: in progress. C2, the harness, the column kernel and the held operator,
 landed on 2026-12-15 with no scheme connected (convective gas transport stays
-disabled); see [Work and tracking](#work-and-tracking). The plan was
+disabled); see [Work and tracking](#work-and-tracking). The
+[C3 plan](#c3-plan-new-tiedtke) was written the same day and is not started. The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
 records what changed since the original audit of 2026-10-18. The user
@@ -176,6 +177,10 @@ gas.
   - applied by `apply_mmm_patches.sh`;
   - attributed to its author and to the fork commits.
 
+  It also carries three plume-water arrays of ours, which the moist-to-dry
+  rule needs and her export lacks (confirmed 2026-12-15, with the
+  [C3 plan](#c3-plan-new-tiedtke)). Her part stays verbatim.
+
   Offering it upstream to MMM-physics or PACE-DAAQ is the user's call.
 - **The MMM-physics pin stays.** `NCAR/MMM-physics` main has moved past it (YSU
   top-down mixing fixes, 2026-05). A pin bump would need the YSU and MYNN
@@ -321,7 +326,8 @@ Requirements kept from the original plan:
     shifted export, downdraft rejection near the tolerance, a per-plume
     tolerance and thin upper layers; stop `check_realized_increment.py`
     overwriting an earlier report.
-- [ ] C3: new Tiedtke ([Scheme stages](#scheme-stages)).
+- [ ] C3: new Tiedtke ([Scheme stages](#scheme-stages),
+  [C3 plan](#c3-plan-new-tiedtke)).
   - `config_micm_convective_transport`, capability table, capture, stamp and
     age check.
 - [ ] C4: Grell-Freitas deep and shallow, with MYNN EDMF
@@ -528,6 +534,511 @@ Review focus (failure modes no scheme exercises yet):
   prints PASS, using the baseline
   `~/Data/CheMPAS-A/baselines/supercell_lnox/20261107T201901Z-2c6ff111`.
 - Commit: `testing: realized-increment proof for the convective gas leg (#41)`.
+
+## C3 plan: new Tiedtke
+
+Written on 2026-12-15 and confirmed by the user the same day; not started.
+Spec: [Scheme stages](#scheme-stages) row
+C3, [Column operator](#column-operator) and
+[Verification](#verification-and-completion-criteria).
+
+Goal: new Tiedtke's final plumes drive the held convective gas operator.
+`config_micm_convective_transport` is enabled for `cu_ntiedtke` at the default
+convection interval, qualified on column tests and on the 120-km global case,
+and the PBL gate is lifted for YSU with new Tiedtke.
+
+Architecture: the MMM-physics patch exports the scheme's final plumes, and
+the in-tree wrapper passes them out, flipped by layer. One pure adapter in
+`mpas_atmphys_cu_gas` turns them into the `(Mu, Du, Nd, Dd)` dry operator that
+C2 built; the convection driver stores it per column and the physics driver
+stamps it. A harness double captures the raw exports of the real run, and
+independent Python references check the adapter and kernel on them.
+
+### What the survey fixed (2026-12-15)
+
+Checked in the source, in Fowler's `cuctracer`, and by running the patched
+scheme offline on four synthetic columns (source kept in
+`~/Data/CheMPAS-A/c3-dev/probe/`).
+
+- **Staggering.** Tiedtke index `jk` counts from the top. `pmfu(jk) >= 0` and
+  `pmfd(jk) <= 0` sit on the top face of layer `jk`. `pmfu_detr(jk)` is the
+  updraft detrainment in layer `jk`. `pmfd_detr(jk)` is the downdraft
+  detrainment in layer `jk-1`, the layer the downdraft crosses to reach that
+  face. There is no value for the lowest layer: what reaches its top face
+  detrains there.
+- **Every plume reaches the ground.** Below cloud base the flux ramps to zero
+  at the surface, linearly in pressure, and quadratically for mid-level
+  convection (`kctype = 3`). Entrainment there follows from continuity. The
+  flux that leaves layer `kctop` detrains wholly in the layer above it.
+- **The exports are passive.** With and without the optional arguments the
+  scheme's own outputs are bitwise equal. An inactive column exports zeros.
+- **Continuity closes.** In the deep (with a downdraft), shallow and
+  mid-level columns, entrainment from continuity is nonnegative to roundoff
+  (`1e-17`). The scheme's own fix-up, which raises a detrainment until the
+  entrainment is not negative, runs over levels 2 to `klev-1` only. A
+  downdraft that ends at the lowest half level is outside it.
+- **Fowler's exported entrainment is not used.** It omits the updraft below
+  cloud base and the downdraft's starting layer, and the downdraft value is
+  negated.
+- **No plume water in Fowler's export.** The
+  [moist-to-dry rule](#column-operator) needs the plume's vapor and
+  condensate on each face. The patch therefore adds three arrays to hers
+  (Task 2). The user confirmed this addition on 2026-12-15.
+- **Layer mass.** The scheme's pressure layers are built from
+  `rho_p = zz*rho_zz*(1+qv)`, so its layer mass is `m_d*(1+qv)` exactly.
+- **The 120-km inputs are not usable as they are.** The init file is single
+  precision, written by the GOCART fork, and its namelist selects that fork's
+  suite. The static file, the eight-rank partition and the ungribbed GFS file
+  are usable. No CheMPAS-A run has yet used real data or a physics suite.
+- **Builds.** The checkout's `atmosphere_model` predates C2. Model builds for
+  this stage are made in a run tree, from tracked files, as
+  `check_realized_increment.sh` does.
+- **An existing check changes.** `check_pbl_ysu.sh` case `gate-convection`
+  expects the PBL gate's message, which Task 5 replaces.
+
+### Constraints for every task
+
+- Conventions and units as in the [C2 plan](#c2-plan-harness-and-kernel).
+- Fortran on this branch refers to no plan document and no harness file.
+- Thresholds are the frozen ones in `check_budget.py`. None is loosened.
+- A real column that the adapter rejects, or a continuity closure anywhere
+  but where this plan expects it, is a finding. Stop and report it; do not
+  change a tolerance or a rule to pass.
+- Toolchain: GCC, double precision, MUSICA on, one OpenMP thread, in the
+  environment of `~/Data/CheMPAS-A/p1-dev/smoke-60s-p1-final/environment.sh`.
+- Run data go under `~/Data/CheMPAS-A/c3-dev/`: the staged case in
+  `global120/`, each model in its own build root, and the cases in `runs/`.
+  The supercell baseline `B` is
+  `~/Data/CheMPAS-A/baselines/supercell_lnox/20261107T201901Z-2c6ff111`.
+- Each task ends with `unit/run_unit_tests.sh` passing every test and the
+  Python self-tests `test_*.py` passing.
+
+### Review focus
+
+Failure modes the stage implies that are most likely to bite, each pinned by
+a test in the task that owns the code:
+
+1. **The downdraft's detrainment is shifted one layer against the
+   updraft's.** A wrong shift still conserves mass. Task 3: an asymmetric hand
+   export with exact expected `Dd`, and the probe's deep column.
+2. **A downdraft that ends at the lowest half level.** The scheme's fix-up
+   does not reach it, and the exported detrainment then implies negative
+   entrainment. It must close by the scheme's rule and be counted, not stop
+   the model. Task 3.
+3. **Plume humidity where there is no plume.** The scheme leaves
+   environmental values, or nothing, on faces without flux. A NaN there must
+   neither reject the column nor trap in a debug build; a NaN on a face with
+   flux must reject it. Task 3.
+4. **Half-transported gases.** PBL gas transport with a convection scheme
+   active but convective gas transport off must stop at initialization, as
+   must an unqualified pair or interval. Task 5 unit cases and Task 9 model
+   cases.
+5. **Large Courant numbers at `config_dt = 720`.** The scheme allows a flux
+   of three layer masses per step, so the operator substeps in most deep
+   columns. Task 7 takes the column with the largest Courant number as a
+   fixture.
+
+### Task 1: the 120-km case and the base reference
+
+Nothing in `src/` changes, so the model built here is the stage's base.
+
+- Files, all in `testing/chemistry_transport/`:
+  - `build_model.sh RUN_ROOT [--doubles]`: the build steps of
+    `check_realized_increment.sh`, moved here unchanged (tracked files copied
+    to `RUN_ROOT/build`, externals copied, `model_doubles/` overlaid with
+    `--doubles`, the same two `make` lines, provenance and the model's
+    SHA-256). `check_realized_increment.sh` calls it.
+  - `prepare_global_120km.sh CASE_ROOT INIT_MODEL`: stages
+    `x1.40962.static.nc`, `x1.40962.graph.info.part.8` and
+    `GFS:2024-10-15_00` from `~/Data/MPAS-GOCART2G/inputs`, runs
+    `init_atmosphere_model` (`config_init_case = 7`, 55 levels,
+    `config_ztop = 30000`, the vertical-grid settings of
+    `~/Data/MPAS-GOCART2G/runs/full_120km/namelist.init_atmosphere`, no
+    chemistry preprocessing), then writes the gas inits and `inert.yaml`. It
+    records the SHA-256 of every input and output in
+    `CASE_ROOT/provenance/`, with the source URLs where the MPAS-GOCART2G
+    tree records them.
+  - `make_global_gas_init.py SOURCE_INIT OUTPUT_INIT [--zero GAS]`: creates
+    or overwrites `qNO`, `qNO2` and `qO3`, with `z` the layer mid-height above
+    the local surface from `zgrid`:
+    - `qNO = 2e-9*exp(-z/1500) + 1e-12` (rich near the ground);
+    - `qNO2 = 1e-9` (uniform);
+    - `qO3 = 3e-8*exp(z/7000)` (rich aloft).
+
+    `--zero GAS` writes zeros for that gas. `--self-test` checks the profiles
+    on a synthetic `zgrid`.
+  - `cu_cases.sh`: `stage CASE key=value...` and `run_model CASE`, the
+    counterparts of `pbl_cases.sh` for this case. Keys: `suite` (default
+    `mesoscale_reference`), `pbl_transport`, `cu_transport`, `budget`,
+    `convection`, `conv_interval`, `pbl`, `sfclayer`, `init` (default the gas
+    init), `duration` (default `06:00:00`), `model`. Fixed settings:
+    `config_dt = 720`, start `2024-10-15_00:00:00`, radiation every 30 min,
+    `inert.yaml` (`micm_configs/lnox_o3.yaml` with `A: 0.0`),
+    `config_j_no2_max = 0`, `config_lnox_source_rate = 0`, TUV-x off, history
+    every hour with the three gases, `rainc`, `rainnc`, `theta`, `qv` and
+    `rho`, a restart file at the end, eight ranks.
+- Verify:
+  - `build_model.sh ~/Data/CheMPAS-A/c3-dev/model-base` builds
+    `build/atmosphere_model` there, and
+    `CHEMPAS_RI_SET=cu check_realized_increment.sh B <new root>` still prints
+    PASS through the moved build steps.
+  - `prepare_global_120km.sh ~/Data/CheMPAS-A/c3-dev/global120 <init model>`
+    completes, and the init file loads.
+  - Case `base-off` (no transport option set) completes six hours with no
+    critical error. The log shows 30 `cu_ntiedtke` calls, `DT_CU = 720` and
+    `nMicmTransport = 3`. `rainc` is positive somewhere and every field is
+    finite.
+- Commit: `testing: stage the 120-km global case for convective gas transport
+  (#41)`.
+
+### Task 2: export patch and wrapper
+
+- Files:
+  - Create `physics/patches/mmm-physics/cu_ntiedtke-export-plumes.patch` and
+    `cu_ntiedtke-export-plumes.chempas-part.diff`; modify `MANIFEST` and
+    `README.md` there.
+  - Modify `physics/physics_wrf/module_cu_ntiedtke.F`.
+  - Modify `unit/run_unit_tests.sh`: add `physics_mmm/cu_ntiedtke.F90`,
+    `physics_wrf/cu_ntiedtke_pre.F`, `cu_ntiedtke_post.F` and
+    `module_cu_ntiedtke.F` to `sources`, before the `mpas_atmphys_*` files.
+  - Create `unit/ntiedtke_column.F90` (a `late_support` module that builds
+    the four columns below) and `unit/test_cu_ntiedtke_export.F90`.
+- The patch, one file against the pinned `cu_ntiedtke.F90` (SHA-256
+  `e762101f04d4acd2d19047a92d0b7cd4e244df930f9f9ef7aabae54bfe9a9fd1`):
+  - Part 1, verbatim: Laura Fowler's export, `PACE-DAAQ/MMM-physics` branch
+    `gocart2G/cu_ntiedtke`, commits `051364f` and `2da4b02`. Its result has
+    SHA-256
+    `7bc4e0239d749d8aa023c0978feaab80ae03016bcbcac8932e560ffb03365945`, and is
+    `git show 2da4b02:cu_ntiedtke.F90` in the local clone,
+    `~/Data/MPAS-GOCART2G/build/atmosphere/gocartMPAS/src/core_atmosphere/physics/physics_mmm`.
+  - Part 2, CheMPAS-A: three more optional outputs of `cu_ntiedtke_run`,
+    `pqu`, `plu` and `pqd(:,:)`, after `pmfd_entr`: updraft vapor, updraft
+    condensate and downdraft vapor on half levels. They are copied inside
+    Fowler's `present(ldcum)` block when all three are present. `zqd` becomes
+    an argument of `cumastrn`. Nothing else changes.
+  - `…chempas-part.diff` is Part 2 alone, against Fowler's file. It is not in
+    `MANIFEST`. `test_apply_mmm_patches.sh` gains one check: the patched file
+    with that diff reversed has Fowler's SHA-256.
+  - `README.md` gains the table row, the attribution of each part and the two
+    hashes.
+- Produces, in `cu_ntiedtke_driver`: optional `intent(out)` arguments, all
+  present or none:
+  - `ktype_gas(ims:ime,jms:jme)`, integer: 0 none, 1 deep, 2 shallow, 3
+    mid-level;
+  - `mfu_gas`, `mfd_gas`, `detru_gas`, `detrd_gas`, `qtu_gas` and
+    `qtd_gas(ims:ime,kms:kme,jms:jme)`.
+
+  Index `k` holds the scheme's value at `jk = kte+kts-k`, flipped as `tf` is,
+  with no other change: `mfu_gas >= 0` and `mfd_gas <= 0` on the top face of
+  layer `k`, `detru_gas` in layer `k`, `detrd_gas` in layer `k+1`,
+  `qtu_gas = pqu+plu` and `qtd_gas = pqd` on the top face. Without them the
+  call to `cu_ntiedtke_run` is today's.
+- The four columns: 55 layers, interfaces at `30000*((k-1)/55)**1.7` m,
+  surface pressure 1010 hPa, hydrostatic with `Tv = T*(1+0.608*qv)`,
+  `qv = RH*0.622*es/(p-es)`, `es = 610.78*exp(17.2693882*(T-273.16)/(T-35.86))`,
+  `u = 5`, `v = 0`, no condensate, `dt = 720`, `dx = 120 km`, and below
+  1500 m the tendencies `qvften = 5e-8` and `thften = 2e-5`. Call the wrapper
+  with `itimestep = 0`, or it zeroes the tendencies.
+
+  | Column | `T(z)` [K] | `RH(z)` | `w` on interfaces [m s-1] | `qfx`, `hfx`, surface | Expected |
+  | --- | --- | --- | --- | --- | --- |
+  | deep | `max(300 - 6.8e-3*z, 195)` | 0.90 below 1000 m, then `max(0.80 - 0.35*(z-1000)/12000, 0.1)` | `0.02*sin(pi*min(z,14000)/14000)` | `1.2e-4`, 20, water | `kctype = 1`, downdraft |
+  | shallow | `295 - 9e-3*min(z,1500) + 4*clip((z-1500)/300,0,1) - 5.5e-3*max(z-1800,0)`, at least 205 | 0.80 below 1500 m, then 0.25 | 0 | `1.2e-4`, 20, water | `kctype = 2`, no downdraft |
+  | inactive | `max(285 - 3e-3*z, 210)` | 0.40 | 0 | 0, -10, water | `kctype = 0` |
+  | mid-level | `max(300 - 6.8e-3*z, 195)` | 0.35, and 0.95 from 3500 to 9000 m | `0.08*sin(pi*clip(z-3000,0,7000)/7000)` | `1e-5`, 5, land | `kctype = 3` |
+
+- Tests (`test_cu_ntiedtke_export`):
+  - with and without the exports, `cu_ntiedtke_run`'s outputs are bitwise
+    equal, and so are the wrapper's tendencies and precipitation;
+  - the four `kctype` values and the downdraft flags are as expected, so the
+    test is known to exercise each type;
+  - the inactive column exports exact zeros;
+  - in each active column: `pmfu >= 0`, `pmfd <= 0`, both zero at `jk = 1`,
+    `pmfu(klev) > 0`, `pmfu_detr(kctop-1) == pmfu(kctop)`, and entrainment
+    from continuity (indices as in the survey) is at least `-1e-12` times the
+    largest flux for both plumes;
+  - `0 <= pqu+plu <= 0.05` and `0 <= pqd <= 0.05` on faces with flux;
+  - the wrapper's arrays equal the direct exports at `jk = kte+kts-k`.
+- Verify: `run_unit_tests.sh` and `test_apply_mmm_patches.sh`.
+- Commit: `physics: export new Tiedtke's final plumes (#41)`.
+
+### Task 3: the adapter
+
+- Files: `physics/mpas_atmphys_cu_gas.F`, `unit/test_cu_gas.F90`,
+  `unit/test_cu_ntiedtke_export.F90`.
+- Produces
+  `pure subroutine cu_gas_ntiedtke_plumes(mfu,mfd,du,dd,qtu,qtd,qv,Mu,Du,Nd,Dd,nclosed,ok)`:
+  the first six arguments are one column of the wrapper's arrays, `qv(nz)` is
+  the environment's vapor mixing ratio, the outputs are `Mu(nz+1,1)`,
+  `Du(nz,1)`, `Nd(nz+1,1)` and `Dd(nz,1)` in dry air, and `nclosed` counts
+  the layers the scheme's rule had to close. Humidities are taken as the
+  mixing ratios MPAS passes to the scheme, so a layer's dry fraction is
+  exactly `m_d` over the scheme's layer mass.
+
+  ```text
+  moist faces        Mm(1) = 0, Mm(k+1) = mfu(k);    Nm(1) = 0, Nm(k+1) = -mfd(k)
+  moist detrainment  Dum(k) = du(k);    Ddm(1) = Nm(2), Ddm(k) = dd(k-1) for k = 2..nz
+  the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
+                     nclosed counts the layers raised by more than 1e-12 times the column's largest flux
+  moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
+  dry fractions      fu(k+1) = 1/(1+qtu(k)), fd(k+1) = 1/(1+qtd(k)) on faces with flux, 1 elsewhere;    fe(k) = 1/(1+qv(k))
+  dry faces          Mu(k) = fu(k)*Mm(k);    Nd(k) = fd(k)*Nm(k)
+  detrained air      fuo(k) = fu(k+1) where Mm(k+1) > 0, else fu(k);    fdo(k) = fd(k) where Nm(k) > 0, else fd(k+1)
+  dry detrainment    Du(k) = fuo(k)*Dum(k) + max(0, fe(k)*Eum(k) - fuo(k)*Dum(k) - (Mu(k+1) - Mu(k)))
+                     Dd(k) = fdo(k)*Ddm(k) + max(0, fe(k)*Edm(k) - fdo(k)*Ddm(k) - (Nd(k) - Nd(k+1)))
+  ```
+
+  The last two lines reconcile dry continuity: `cu_gas_operator` then finds
+  `Eu = max(fe*Eum, Mu(k+1) - Mu(k) + fuo*Dum) >= 0`, and likewise `Ed`. The
+  water a plume loses or gains between two faces appears as entrainment or
+  detrainment of that size, never as a negative rate.
+- `ok` is false, and the outputs are zero, unless: the seven inputs have one
+  size and the outputs match it; `mfu`, `mfd`, `du`, `dd` and `qv` are
+  finite; `mfu >= 0`, `mfd <= 0`, `du >= 0`, `dd >= 0`, `qv >= 0`;
+  `mfu(nz) = mfd(nz) = dd(nz) = 0`; and `qtu` (`qtd`) is finite and in
+  `[0, 1)` wherever `mfu > 0` (`mfd < 0`). A humidity is read only on a face
+  with flux, behind `ieee_is_finite`.
+- Tests:
+  - a dry asymmetric hand export (updraft from the ground to the top face of
+    layer 4, detraining in layers 3 to 5; downdraft from the top face of
+    layer 3 to the top face of layer 1): exact `Mu`, `Du`, `Nd`, `Dd`, with
+    `Dd(1) = Nd(2)` and `nclosed = 0`; then `cu_gas_operator` accepts it;
+  - with `qtu = qtd = qv = 0.02` everywhere, every output is the dry result
+    divided by 1.02 within `1e-15` relative;
+  - a plume that dries upward in a layer with `Eum = 0`, and one that
+    moistens: `Du` as the rule gives, and both rates nonnegative;
+  - a downdraft ending at the lowest half level with too little exported
+    detrainment: it closes and `nclosed = 1`;
+  - NaN humidity on a face without flux: accepted, and no trap with
+    `-ffpe-trap=invalid`; on a face with flux: rejected;
+  - each rejection above, with zero outputs;
+  - in `test_cu_ntiedtke_export`: the three active columns pass through the
+    adapter and `cu_gas_operator` with `nclosed = 0`, and the inactive column
+    gives a zero operator.
+- Commit: `physics: new Tiedtke plumes as a dry gas operator (#41)`.
+
+### Task 4: store, census and the items carried from C2
+
+- Files: `physics/mpas_atmphys_cu_gas.F`,
+  `physics/mpas_atmphys_tracer_transport.F`, the two harness doubles of
+  `mpas_atmphys_cu_gas`, `unit/test_cu_gas.F90`, `check_transport_budget.py`
+  with its self-test, `check_realized_increment.py` with its self-test.
+- Produces, in `mpas_atmphys_cu_gas`:
+  - `cu_gas_cache_store_ntiedtke_column(iCell,ktype,mfu,mfd,du,dd,qtu,qtd,qv,ok)`:
+    the adapter, then `cu_gas_cache_store_column`; it also counts the
+    column's type and its `nclosed`.
+  - `cu_gas_cache_store_column` rejects shapes that do not match the cache's
+    levels and plume counts, takes a column's activity only from a valid
+    export, and marks the column stored.
+  - `logical function cu_gas_cache_complete()`: true when every column was
+    stored since the last refresh. `cu_gas_cache_refreshed` stops the model
+    when it is false, then keeps this refresh's census and clears the marks.
+  - `cu_gas_census(counts)`: `integer counts(5)` for the last refresh:
+    columns stored, deep, shallow, mid-level, layers closed.
+  - `cu_gas_apply`'s failure message also names a nonpositive `m_d`.
+- `tracer_transport_log_budget` adds one line per step when convective
+  transport is enabled, summed over ranks:
+  `[transport] census CU t=… refresh=… columns=… deep=… shallow=… midlevel=… closed=…`.
+- `check_transport_budget.py --process CU` parses the census lines and takes
+  `--expect-types` (each of deep, shallow and mid-level seen at least once in
+  the run) and `--max-closed N`.
+- `check_realized_increment.py` takes `--json OUT` (default as now) and exits
+  2 instead of overwriting an existing report.
+- Tests:
+  - the census after storing one column of each type and one closed layer;
+  - `cu_gas_cache_complete()` with every column stored, with one missing,
+    and after a refresh;
+  - the C2 review's cases: a shape mismatch, a one-layer shifted export, a
+    downdraft rejected just past the tolerance and accepted just inside it, a
+    tolerance taken per plume with two updrafts of different size, thin upper
+    layers (`m_d` falling by 100 over the column), and a NaN export stored as
+    invalid and inactive without a trap;
+  - the checker's census parsing and both new options; the report guard.
+- Commit: `physics: store new Tiedtke columns and log a plume census (#41)`.
+
+### Task 5: option, capability, initialization and the pairing rule
+
+- Files: `Registry.xml`, `physics/mpas_atmphys_cu_gas.F`,
+  `physics/mpas_atmphys_pbl_gas.F`, the harness doubles,
+  `unit/test_cu_gas.F90`, `unit/test_pbl_gas.F90`, `pbl_cases.sh`,
+  `check_pbl_ysu.sh`.
+- Produces:
+  - `config_micm_convective_transport`, logical, default false, next to
+    `config_micm_pbl_transport`. Its description names new Tiedtke, the
+    default `config_conv_interval`, one OpenMP thread, and the stop at
+    initialization. The PBL option's description drops "with parameterized
+    convection off" and states the pairing rule.
+  - `pure subroutine cu_gas_capability(convection_scheme,conv_interval,nthreads,supported,reason)`:
+
+    | `convection_scheme` | Result |
+    | --- | --- |
+    | `off` | supported, not enabled |
+    | `cu_ntiedtke` | supported |
+    | `cu_grell_freitas` | not supported: not qualified yet |
+    | any other | not supported: no MICM gas adapter for this convection scheme |
+
+    Then, for an active scheme: a `conv_interval` other than `none` is not
+    supported (not qualified yet), and more than one thread is not supported.
+  - `cu_gas_init` follows `pbl_gas_init`: it returns when the option is off
+    or absent, logs a no-op when no gas is transported, checks capability
+    through `tracer_transport_check_capability('CU', …)`, enables for an
+    active scheme, sets up the cache with one updraft and one downdraft, and
+    logs the scheme and interval. `cu_gas_enabled()` returns that state.
+  - `pbl_gas_capability` gains `cu_transport` (logical, the convective
+    option) before `nthreads`. With a convection scheme active, PBL gas
+    transport is supported only for `bl_ysu` with `cu_ntiedtke` and only when
+    `cu_transport` is true. The two reasons: convective gas transport is off
+    (set `config_micm_convective_transport`), or the pair is not qualified.
+    `pbl_gas_init` reads the option from the configs.
+- Tests:
+  - `cu_gas_capability`: each row, a nondefault interval and two threads;
+  - `pbl_gas_capability`: YSU with new Tiedtke on and off, MYNN with new
+    Tiedtke, YSU with Grell-Freitas, and the unchanged cases with convection
+    off;
+  - `pbl_cases.sh` gains the key `cu_transport`; `check_pbl_ysu.sh` case
+    `gate-convection` expects the new message.
+- Commit: `physics: enable convective gas transport for new Tiedtke (#41)`.
+
+### Task 6: capture in the drivers
+
+- Files: `physics/mpas_atmphys_driver_convection.F`,
+  `physics/mpas_atmphys_driver.F`, `physics/Makefile`,
+  `model_doubles/mpas_atmphys_cu_gas.F`.
+- Produces:
+  - In the convection driver: module arrays for the wrapper's seven exports,
+    allocated and released with the other new-Tiedtke arrays when
+    `cu_gas_enabled()`, and passed to `cu_ntiedtke_driver` only then, as
+    `driver_pbl` does for `kzq_gas_p`. After the call,
+    `cu_gas_store_ntiedtke(its,ite)` stores every column with `qv_p`, and
+    stops the model on an invalid export, naming the cell.
+  - In `physics_driver`, inside `if(l_conv)` after the threads join:
+    `if(cu_gas_enabled()) call cu_gas_cache_refreshed(xtime_s,dt_cu)`.
+  - Makefile dependencies of both drivers on `mpas_atmphys_cu_gas.o`.
+  - The model double gains mode `capture`: enabled, never active, and its
+    `cu_gas_cache_store_ntiedtke_column` writes the raw export. At the
+    refreshes listed in `CHEMPAS_TEST_CU_CAPTURE` (ordinals, comma-separated)
+    each rank appends to `cu_capture.NNNN.bin` (unformatted stream; the build
+    is big-endian): a header `int32 ordinal, nz, ncolumns` and `real64 time`,
+    then per column with `ktype /= 0`: `int32 iCell, ktype` and `real64`
+    `mfu, mfd, du, dd, qtu, qtd, qv, m_d` (`nz` each) and the interface
+    pressure (`nz+1`). `m_d` and the pressure come from `rho_p`, `qv_p`,
+    `dz_p` and `pres2_hyd_p`.
+- Verify:
+  - `build_model.sh ~/Data/CheMPAS-A/c3-dev/model` and
+    `build_model.sh ~/Data/CheMPAS-A/c3-dev/model-doubles --doubles`.
+  - `check_realized_increment.sh B <root> <doubles model>` prints PASS for
+    the set `all`.
+  - Disabled path: case `off` with the new model equals `base-off` bitwise in
+    every field of the history and restart files.
+  - `check_pbl_ysu.sh B <root> <new model>` passes, with its new gate.
+- Commit: `physics: capture new Tiedtke's plumes for MICM gases (#41)`.
+
+### Task 7: captured columns against independent references
+
+- Files, in `testing/chemistry_transport/`:
+  - `columns/ntiedtke_reference.py`: reader of the capture files; the adapter
+    written again from this plan's rule, not from the Fortran; the column
+    kernel in 50-digit `decimal` arithmetic with `nsub = max(1,
+    ceil(courant))`. Exact fractions are not feasible for 55 layers and
+    several substeps.
+  - `columns/make_ntiedtke_fixtures.py CAPTURE_DIR [OUTDIR]` and
+    `columns/ntiedtke_*.txt`; the `.gitignore` exception for them.
+  - `measure_cu_ntiedtke.py CAPTURE_DIR --json OUT` (census part).
+  - `test_ntiedtke_reference.py`: the Python adapter on Task 3's hand cases,
+    and the kernel on two existing `plume_*.txt` fixtures.
+  - `unit/test_cu_ntiedtke_column.F90`.
+- Capture: case `capture`, the doubles model, `CHEMPAS_TEST_CU_GAS=capture`,
+  `CHEMPAS_TEST_CU_CAPTURE=6,18,30`, six hours.
+- Census over every captured column, written to the JSON and recorded in
+  this plan: counts by type and refresh; columns the Python adapter rejects
+  (must be 0); `nclosed` by level (expected only for a downdraft at the
+  lowest half level); the distribution of the Courant number and of `nsub`.
+- Fixtures, chosen by rule from the accepted columns, with a Courant number
+  not within `1e-6` of an integer: the deep column with the largest Courant
+  number, the deep column at the median, the deep column with the largest
+  downdraft flux at the lowest half level, the shallow median, the mid-level
+  column with the largest cloud-base flux, and the largest closure if any.
+  Format: a comment line; `nz nt nsub ktype`; `dt`; `m_d`; the interface
+  pressure; `mfu`, `mfd`, `du`, `dd`, `qtu`, `qtd`, `qv`; `q0` rows; reference
+  rows. Species as in `plume_*.txt`.
+- Tests (`test_cu_ntiedtke_column`), per fixture, through
+  `cu_gas_cache_store_ntiedtke_column` and `cu_gas_apply`: the type's census
+  count; `nsub`; agreement within `1e-13*max|q0 row|`; mass residual
+  `<= 1e-12` per call and `<= 1e-10` over 1,000 calls; the uniform profile
+  within `atol 1e-20`, `rtol 1e-12`; the zero species exactly zero; the
+  nonnegativity floor; species order bitwise.
+- Commit: `testing: captured new Tiedtke columns against independent
+  references (#41)`.
+
+### Task 8: cuctracer, the downdraft's start and moist to dry
+
+- Files:
+  - `unit/reference/cu_ntiedtke_ctrans.F90`: Fowler's routine, verbatim from
+    `PACE-DAAQ/MMM-physics` commit `cde3988` (it has no scavenging code),
+    with its license and source noted beside it; `run_unit_tests.sh` compiles
+    it for this test only.
+  - `unit/test_cu_ctracer_reference.F90`.
+  - `columns/ntiedtke_reference.py`: one-step variants of the kernel, chosen
+    by switches: detrain the mixed or the entering concentration; start the
+    downdraft from the environment or from a mix `a*updraft + (1-a)*env`;
+    compensate a downdraft upwind or with the layer above; dry or the
+    scheme's moist coordinates; the dry fractions of Task 3, none,
+    environment only, or `1 - q`.
+  - `columns/make_ntiedtke_fixtures.py`: each fixture also carries a step
+    `dt_x` with a Courant number of at most 0.5, so that our kernel does not
+    substep and `cuctracer` does not scale the fluxes, and at that step the
+    production tendency and the tendency of the variant that reproduces
+    `cuctracer` (entering concentration, 10/90 start, layer above, moist).
+  - `measure_cu_ntiedtke.py` (measurement part).
+- Tests, per fixture except the mid-level one, which `cuctracer` skips:
+  - `cu_ntiedtke_ctrans_run` at `dt_x` equals the Python variant within
+    `1e-12` of the largest tendency, so each difference from it is
+    understood exactly;
+  - the production tendency equals its Python value within `1e-13`;
+  - both conserve mass in their own coordinates;
+  - the mass-weighted L1 difference between the production tendency and
+    `cuctracer`'s is within the bound frozen from the measurement below
+    (the largest measured value times 1.5, stated in the test).
+- Measurements over every captured column, by type and species, in the JSON
+  and recorded in this plan as a table of median, 99th percentile and
+  largest value:
+  - the L1 difference of one-step tendencies that each `cuctracer` switch
+    makes on its own;
+  - the same for a downdraft started 50/50 and 10/90, on columns with a
+    downdraft, with the updraft-to-downdraft transfer each would add;
+  - moist to dry: `|fu*(1+qv) - 1|` on faces (the departure from the
+    scheme's own exchange), the reconciled entrainment and detrainment over
+    the column's largest flux, and the tendency difference against no
+    conversion, the environment-only form and the `1 - q` form.
+
+  The humidity terms are expected below 1 percent. A larger value is a
+  finding to report before Task 9.
+- Commit: `testing: cross-check the convective gas operator against
+  cuctracer (#41)`.
+
+### Task 9: qualification on the 120-km case
+
+- Files: `check_cu_ntiedtke.sh CASE_ROOT RUN_ROOT MODEL` and
+  `check_cu_ntiedtke.py` (the comparisons below, with `--self-test`).
+- Cases, six hours on eight ranks unless noted, with the budget log on:
+
+  | Case | Setting | Required |
+  | --- | --- | --- |
+  | `off` | no transport | From Task 6. |
+  | `cu` | convective on, PBL off | Non-gas fields bitwise equal to `off`. Budget: 30 steps and 3 gases, residual `<= 1e-12` per line, accumulated `<= 1e-8`, `refresh = t`, `dt = 720`, active columns every step. Census: deep, shallow and mid-level each seen; closures only as Task 7 found. Nonnegative. `qNO2` equal to `off` within `atol 1e-20`, `rtol 1e-12`. `qNO` and `qO3` differ from `off` by more than `1e-3` relative somewhere, and the summary records where. |
+  | `cu-zero` | as `cu`, `--zero NO2`, one hour | `qNO2` exactly zero at the end. |
+  | `cu-ysu` | both on | Non-gas fields bitwise equal to `off`. PBL and CU budgets as above. |
+  | `gate-pbl-only` | PBL on, convective off | Stops with the pairing message. |
+  | `gate-mynn` | `bl_mynn`, `sf_mynn`, both on | Stops: pair not qualified. |
+  | `gate-kf` | `cu_kain_fritsch`, convective on | Stops: no adapter. |
+  | `gate-interval` | `config_conv_interval = '00:30:00'`, convective on | Stops: interval not qualified. |
+
+- Then record the stage: tick C3 in [Work and tracking](#work-and-tracking)
+  with the commits, the census, the measurement tables, the evidence paths
+  and the models' SHA-256; set the status at the top; update the sketches in
+  `convective-transport-code.md` §6 that this plan superseded.
+- Commit: `testing: qualify convective gas transport with new Tiedtke on the
+  120-km case (#41)`, then `docs: record C3 (#41)`.
 
 ## Verification and completion criteria
 
