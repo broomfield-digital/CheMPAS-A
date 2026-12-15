@@ -7,8 +7,8 @@
 #
 # 1. Builds the atmosphere model (GNU, MUSICA) from this checkout's tracked
 #    files in RUN_ROOT/build, with model_doubles/mpas_atmphys_pbl_gas.F and
-#    model_doubles/mpas_atmphys_cu_gas.F in place of the production modules.
-#    The checkout's own build is untouched.
+#    model_doubles/mpas_atmphys_cu_gas.F in place of the production modules
+#    (build_model.sh --doubles). The checkout's own build is untouched.
 # 2. Makes a horizontally uniform resting state from the baseline
 #    supercell_init.nc (make_resting_init.py) and an inert mechanism.
 # 3. Runs three 3-s steps for each advection mode and each double mode (eight
@@ -42,7 +42,6 @@ fi
 baseline=$(cd "$1" && pwd)
 run_root=$2
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../.." && pwd)
 if [[ -e "$run_root" ]]; then
     echo "Use a new run root; existing runs are preserved: $run_root" >&2
     exit 2
@@ -56,22 +55,8 @@ if (( $# == 3 )); then
     echo "== reusing the test-double model $model"
 else
     echo "== build with the PBL and CU gas test doubles"
-    git -C "$repo" rev-parse HEAD > "$run_root/provenance/chempas_revision"
-    git -C "$repo" status --short > "$run_root/provenance/source-status"
-    git -C "$repo" diff --binary -- src Makefile > "$run_root/provenance/source.patch"
-    build=$run_root/build
-    mkdir "$build"
-    (cd "$repo" && git ls-files -z | xargs -0 cp --parents -t "$build")
-    for dir in physics_mmm physics_noaa physics_wrf/files; do
-        mkdir -p "$build/src/core_atmosphere/physics/$(dirname "$dir")"
-        cp -a "$repo/src/core_atmosphere/physics/$dir" "$build/src/core_atmosphere/physics/$dir"
-    done
-    cp "$here/model_doubles/mpas_atmphys_pbl_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_pbl_gas.F"
-    cp "$here/model_doubles/mpas_atmphys_cu_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_cu_gas.F"
-    (cd "$build" && make clean CORE=atmosphere > "$run_root/build-clean.log" 2>&1 && \
-        make -j8 gfortran CORE=atmosphere PRECISION=double OPENMP=false PIO="$PIO" MUSICA=true \
-        AUTOCLEAN=true > "$run_root/build.log" 2>&1)
-    model=$build/atmosphere_model
+    "$here/build_model.sh" "$run_root" --doubles
+    model=$run_root/build/atmosphere_model
 fi
 test -x "$model"
 sha256sum "$model" > "$run_root/provenance/model-sha256.txt"

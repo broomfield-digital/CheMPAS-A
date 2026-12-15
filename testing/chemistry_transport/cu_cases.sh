@@ -1,0 +1,216 @@
+# Shared helpers for the convective gas transport cases on the 120-km global case (#41), the
+# counterparts of pbl_cases.sh. Source after setting:
+#   case_root  the case staged by prepare_global_120km.sh (partition file, gas inits, inert.yaml)
+#   run_root   directory for the cases; each case is run_root/CASE and must not exist
+#   model      atmosphere_model for cases that do not set model= (may be empty if every case does)
+# Every case runs on eight ranks from 2024-10-15_00:00:00 with config_dt = 720, the inert
+# mechanism (titration A = 0, j = 0, TUV-x off), lightning off and radiation every 30 minutes.
+# History (history.nc) every hour: xtime, scalars, rainc, rainnc, theta and rho. The MICM gases
+# (qNO, qNO2, qO3) are added to scalars at run time, so a stream cannot name them; scalars also
+# holds qv and the hydrometeors. A restart file at the end of the run. The physics tables are
+# linked from the model's directory.
+
+stage() {
+    # stage CASE KEY=VALUE...  keys:
+    #   suite          config_physics_suite (default mesoscale_reference)
+    #   pbl_transport  config_micm_pbl_transport            } written only when given
+    #   cu_transport   config_micm_convective_transport     }
+    #   budget         config_micm_transport_budget         }
+    #   convection     config_convection_scheme             }
+    #   conv_interval  config_conv_interval                 }
+    #   pbl            config_pbl_scheme                    }
+    #   sfclayer       config_sfclayer_scheme               }
+    #   init           initial state (default gas_init.nc); a relative path is taken in case_root
+    #   duration       config_run_duration and the restart interval (default 06:00:00)
+    #   model          atmosphere_model (default $model)
+    # The case directory is made only after the options are checked.
+    if (( $# < 1 )) || [[ -z $1 ]]; then
+        echo "Usage: stage CASE [KEY=VALUE...]" >&2
+        return 2
+    fi
+    python - "$run_root/$1" "$case_root" "${model:-}" "${@:2}" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+run, case_root, default_model = Path(sys.argv[1]), Path(sys.argv[2]).resolve(), sys.argv[3]
+if os.path.lexists(run):
+    print(f'Use a new case; existing runs are preserved: {run}', file=sys.stderr)
+    sys.exit(2)
+options = {}
+for arg in sys.argv[4:]:
+    key, sep, value = arg.partition('=')
+    if not sep or key in options:
+        sys.exit(f'stage: expected KEY=VALUE, each key once: {arg}')
+    options[key] = value
+keys = {'suite', 'pbl_transport', 'cu_transport', 'budget', 'convection', 'conv_interval', 'pbl',
+        'sfclayer', 'init', 'duration', 'model'}
+unknown = sorted(set(options) - keys)
+if unknown:
+    sys.exit(f'stage: unknown keys {unknown}; known keys are {sorted(keys)}')
+for key in ('pbl_transport', 'cu_transport', 'budget'):
+    if key in options and not re.fullmatch(r'\.?(true|false)\.?', options[key], flags=re.I):
+        sys.exit(f'stage: {key} must be a logical, not {options[key]!r}')
+duration = options.get('duration', '06:00:00')
+if not re.fullmatch(r'(\d+_)?\d\d:\d\d:\d\d', duration):
+    sys.exit(f'stage: duration must be [D_]HH:MM:SS, not {duration!r}')
+
+model = options.get('model', default_model)
+if not model:
+    sys.exit('stage: no model: set model= or $model')
+model_dir = Path(os.path.abspath(model)).parent
+model = Path(model).resolve()
+if not (model.is_file() and os.access(model, os.X_OK)):
+    sys.exit(f'stage: not an executable: {model}')
+init = Path(options.get('init', 'gas_init.nc'))
+init = (init if init.is_absolute() else case_root / init).resolve()
+if not init.is_file():
+    sys.exit(f'stage: no initial state: {init}')
+tables = sorted(p for p in model_dir.iterdir() if p.name.endswith('.TBL') or 'DATA' in p.name)
+if not any(p.name == 'RRTMG_LW_DATA.DBL' for p in tables):
+    sys.exit(f'stage: no physics tables beside the model in {model_dir}')
+
+physics = [
+    ('config_sst_update', 'false'),
+    ('config_sstdiurn_update', 'false'),
+    ('config_deepsoiltemp_update', 'false'),
+    ('config_radtlw_interval', "'00:30:00'"),
+    ('config_radtsw_interval', "'00:30:00'"),
+    ('config_bucket_update', "'none'"),
+    ('config_physics_suite', f"'{options.get('suite', 'mesoscale_reference')}'"),
+]
+optional = [('convection', 'config_convection_scheme', True), ('conv_interval', 'config_conv_interval', True),
+            ('pbl', 'config_pbl_scheme', True), ('sfclayer', 'config_sfclayer_scheme', True),
+            ('pbl_transport', 'config_micm_pbl_transport', False),
+            ('cu_transport', 'config_micm_convective_transport', False),
+            ('budget', 'config_micm_transport_budget', False)]
+for key, name, quoted in optional:
+    if key in options:
+        physics.append((name, f"'{options[key]}'" if quoted else options[key]))
+
+groups = [
+    ('nhyd_model', [
+        ('config_time_integration_order', '2'),
+        ('config_dt', '720.0'),
+        ('config_start_time', "'2024-10-15_00:00:00'"),
+        ('config_run_duration', f"'{duration}'"),
+        ('config_split_dynamics_transport', 'true'),
+        ('config_number_of_sub_steps', '4'),
+        ('config_dynamics_split_steps', '3'),
+        ('config_horiz_mixing', "'2d_smagorinsky'"),
+        ('config_visc4_2dsmag', '0.05'),
+        ('config_scalar_advection', 'true'),
+        ('config_monotonic', 'true'),
+        ('config_coef_3rd_order', '0.25'),
+        ('config_smdiv', '0.1'),
+    ]),
+    ('damping', [
+        ('config_zd', '22000.0'),
+        ('config_xnutr', '0.2'),
+    ]),
+    ('limited_area', [('config_apply_lbcs', 'false')]),
+    ('io', [('config_pio_num_iotasks', '0'), ('config_pio_stride', '1')]),
+    ('decomposition', [('config_block_decomp_file_prefix', "'x1.40962.graph.info.part.'")]),
+    ('restart', [('config_do_restart', 'false')]),
+    ('printout', [
+        ('config_print_global_minmax_vel', 'true'),
+        ('config_print_global_minmax_sca', 'true'),
+    ]),
+    ('IAU', [('config_IAU_option', "'off'")]),
+    ('chemistry', [
+        ('config_micm_file', "'inert.yaml'"),
+        ('config_chemistry_interval', '0.0'),
+        ('config_chem_substeps', '1'),
+    ]),
+    ('photolysis', [
+        ('config_tuvx_config_file', "''"),
+        ('config_tuvx_top_extension', 'false'),
+        ('config_tuvx_upper_column_mode', "'none'"),
+        ('config_tuvx_extension_file', "''"),
+        ('config_j_no2_max', '0.0'),
+    ]),
+    ('lnox', [('config_lnox_source_rate', '0.0')]),
+    ('physics', physics),
+    ('soundings', [('config_sounding_interval', "'none'")]),
+]
+run.parent.mkdir(parents=True, exist_ok=True)
+run.mkdir()
+(run / 'namelist.atmosphere').write_text(''.join(
+    f'&{group}\n' + ''.join(f'    {name} = {value}\n' for name, value in entries) + '/\n'
+    for group, entries in groups))
+
+(run / 'streams.atmosphere').write_text(f'''<streams>
+<immutable_stream name="input"
+                  type="input"
+                  filename_template="init.nc"
+                  input_interval="initial_only" />
+
+<immutable_stream name="restart"
+                  type="input;output"
+                  filename_template="restart.$Y-$M-$D_$h.$m.$s.nc"
+                  input_interval="initial_only"
+                  output_interval="{duration}" />
+
+<stream name="output"
+        type="output"
+        filename_template="history.nc"
+        filename_interval="none"
+        output_interval="1:00:00" >
+
+	<file name="stream_list.atmosphere.output"/>
+</stream>
+
+<stream name="diagnostics"
+        type="output"
+        filename_template="diag.$Y-$M-$D_$h.$m.$s.nc"
+        output_interval="none" >
+</stream>
+
+<stream name="surface"
+        type="input"
+        filename_template="x1.40962.sfc_update.nc"
+        filename_interval="none"
+        input_interval="none" >
+</stream>
+
+<immutable_stream name="iau"
+                  type="input"
+                  filename_template="x1.40962.AmB.$Y-$M-$D_$h.$m.$s.nc"
+                  filename_interval="none"
+                  packages="iau"
+                  input_interval="initial_only" />
+
+<immutable_stream name="lbc_in"
+                  type="input"
+                  filename_template="lbc.$Y-$M-$D_$h.$m.$s.nc"
+                  filename_interval="input_interval"
+                  packages="limited_area"
+                  input_interval="none" />
+
+</streams>
+''')
+(run / 'stream_list.atmosphere.output').write_text(
+    '\n'.join(['xtime', 'scalars', 'rainc', 'rainnc', 'theta', 'rho']) + '\n')
+
+(run / 'inert.yaml').write_bytes((case_root / 'inert.yaml').read_bytes())
+os.symlink(model, run / 'atmosphere_model')
+os.symlink(init, run / 'init.nc')
+os.symlink(case_root / 'x1.40962.graph.info.part.8', run / 'x1.40962.graph.info.part.8')
+for path in tables:
+    os.symlink(path.resolve(), run / path.name)
+(run / 'stage.txt').write_text(''.join(f'{arg}\n' for arg in sys.argv[4:]) +
+                               f'model {model}\ninit {init}\ntables {model_dir}\n')
+PY
+}
+
+run_model() {
+    # run_model CASE: runs run_root/CASE on eight ranks and returns the model's exit status;
+    # run-time.txt records the wall-clock time.
+    local case_dir=$run_root/$1
+    set +e
+    (cd "$case_dir" && /usr/bin/time -v -o run-time.txt mpiexec -n 8 ./atmosphere_model > run.out 2>&1)
+    local rc=$?
+    set -e
+    return $rc
+}
