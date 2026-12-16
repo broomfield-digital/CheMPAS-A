@@ -1,9 +1,12 @@
 # Implementation plan: convective transport of MICM tracers
 
 Status: in progress. C2, the harness, the column kernel and the held operator,
-landed on 2026-12-15 with no scheme connected (convective gas transport stays
-disabled); see [Work and tracking](#work-and-tracking). The
-[C3 plan](#c3-plan-new-tiedtke) was written the same day and is not started. The plan was
+landed on 2026-12-15 with no scheme connected; see
+[Work and tracking](#work-and-tracking). C3 followed on 2026-12-15 (see the
+[C3 record](#c3-record)). `config_micm_convective_transport` now transports
+the MICM gases with new Tiedtke at the default convection interval, alone or
+with YSU's PBL gas transport, qualified on the 120-km global case. C4 to C6
+are not started. The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
 records what changed since the original audit of 2026-10-18. The user
@@ -326,10 +329,29 @@ Requirements kept from the original plan:
     shifted export, downdraft rejection near the tolerance, a per-plume
     tolerance and thin upper layers; stop `check_realized_increment.py`
     overwriting an earlier report.
-- [ ] C3: new Tiedtke ([Scheme stages](#scheme-stages),
-  [C3 plan](#c3-plan-new-tiedtke)).
+- [x] C3: new Tiedtke ([Scheme stages](#scheme-stages),
+  [C3 plan](#c3-plan-new-tiedtke)), 2026-12-15, commits
+  `729c5693..0e63e994` and this record ([C3 record](#c3-record)).
   - `config_micm_convective_transport`, capability table, capture, stamp and
     age check.
+  - New Tiedtke at the default convection interval, alone or with YSU's PBL
+    gas transport. With parameterized convection active, gas transport
+    requested with any other convection scheme, PBL scheme or convection
+    interval stops at initialization.
+  - Two adapter rules were amended from captured data: zero plume water on
+    a face with flux, and detrainment exported outside the plume.
+  - Evidence (GCC, Orion), with run data in `~/Data/CheMPAS-A/c3-dev/`:
+    - the 120-km qualification, all eight cases PASS (186 checks), in
+      `qual-0e63e994`, with the production model `model-qual2` (SHA-256
+      `1318bc84e2b8ef75ca9bae4ae69f8f8a694dc49aa8a484bf0b5a84ff8b6349b2`);
+    - censuses of 3 and of all 30 convection calls, 0 rejected columns, 0
+      closures, in `census/ntiedtke_census{,_all}.{json,md}`;
+    - the cross-check against `cuctracer`, in
+      `census/ntiedtke_measurements.{json,md}`;
+    - Fortran unit suite 17 of 17, and Python self-tests 6 of 6 plus the
+      checker's own.
+
+    The other models are listed under [Models](#models).
 - [ ] C4: Grell-Freitas deep and shallow, with MYNN EDMF
   ([Scheme stages](#scheme-stages)).
 - [ ] C5: native cadence check, convection intervals, chemistry intervals,
@@ -537,7 +559,8 @@ Review focus (failure modes no scheme exercises yet):
 
 ## C3 plan: new Tiedtke
 
-Written on 2026-12-15 and confirmed by the user the same day; not started.
+Written on 2026-12-15 and confirmed by the user the same day; done on
+2026-12-15, see the [C3 record](#c3-record).
 Spec: [Scheme stages](#scheme-stages) row
 C3, [Column operator](#column-operator) and
 [Verification](#verification-and-completion-criteria).
@@ -641,6 +664,12 @@ a test in the task that owns the code:
    of three layer masses per step, so the operator substeps in most deep
    columns. Task 7 takes the column with the largest Courant number as a
    fixture.
+   Not borne out (see the [C3 record](#c3-record)). Over the 30 convection
+   calls of six hours, 32 of 80,423 deep columns substep: 31 with two
+   substeps, one with four (Courant number 3.18). Substepping is a matter of
+   shallow convection: 26,042 of 314,931 shallow columns, Courant numbers up
+   to 5.23, up to six substeps. Task 7 also took the shallow column with the
+   largest Courant number as a fixture.
 
 ### Task 1: the 120-km case and the base reference
 
@@ -1091,6 +1120,359 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   `convective-transport-code.md` §6 that this plan superseded.
 - Commit: `testing: qualify convective gas transport with new Tiedtke on the
   120-km case (#41)`, then `docs: record C3 (#41)`.
+
+## C3 record
+
+Recorded on 2026-12-15, on Orion: GCC, double precision, MUSICA on, one
+OpenMP thread. Run data are under `~/Data/CheMPAS-A/c3-dev/`, on an external
+drive, through an ext4 image. The
+[qualification](#qualification-on-the-120-km-case) numbers come from that run's
+`summary.md`. After a rebuild and a new run, replace that subsection and the
+production model's row in [Models](#models) from the new summary.
+
+### Commits
+
+| Commit | Subject |
+| --- | --- |
+| `729c5693` | physics: export new Tiedtke's final plumes (#41) |
+| `13e59707` | docs: new Tiedtke's plume water is specific, not a mixing ratio (#41) |
+| `7fd36cb3` | physics: new Tiedtke plumes as a dry gas operator (#41) |
+| `70a85976` | docs: name the exported detrainment arguments detru and detrd (#41) |
+| `45f4cfb2` | physics: store new Tiedtke columns and log a plume census (#41) |
+| `1fdba76a` | testing: stage the 120-km global case for convective gas transport (#41) |
+| `0ba2c43a` | physics: enable convective gas transport for new Tiedtke (#41) |
+| `4da60d2d` | physics: capture new Tiedtke's plumes for MICM gases (#41) |
+| `20649344` | testing: captured new Tiedtke columns against independent references (#41) |
+| `5cc846f8` | docs: a plume face with flux and no exported water takes the environment's dry fraction (#41) |
+| `dcb601c8` | physics: a plume face with flux and no exported water takes the environment's dry fraction (#41) |
+| `52d20066` | testing: cross-check the convective gas operator against cuctracer (#41) |
+| `12365c16` | testing: the cuctracer variant keeps the routine's masks where flux lies on them (#41) |
+| `486b2f2e` | docs: exported detrainment outside the plume is not part of it (#41) |
+| `dce5d967` | physics: drop new Tiedtke detrainment exported outside the plume (#41) |
+| `0e63e994` | testing: qualify convective gas transport with new Tiedtke on the 120-km case (#41) |
+
+The `docs` commits amend this plan; the last one before this record is
+`486b2f2e`.
+
+### Models
+
+All are built by `build_model.sh` from tracked files, each with an empty
+`source.patch`.
+
+| Build root in `c3-dev/` | Revision | SHA-256 of `atmosphere_model` | Used for |
+| --- | --- | --- | --- |
+| `model-base` | `ca54c8cf` | `39521c0992f409ecdf88d3873fea5e848da08bb52e4444892f99a8abacdb0c79` | `runs/base-off`, the reference from before the stage |
+| `model-doubles` | `4da60d2d` | `239fb22a93fb13f801f8405d58e330eb1ad90682e10abdace8c76073785fc67b` | the captures `runs/capture-6h` and `diag-refresh13/capture-all` |
+| `model-qual` | `52d20066` | `1392cba23aba5f0fd48528bf2a4de150eeac667e32f2b166d1f0cf18441a5050` | the first qualification run, which stopped (`qual-trial-12365c16`) |
+| `model-qual2` | `dce5d967` | `1318bc84e2b8ef75ca9bae4ae69f8f8a694dc49aa8a484bf0b5a84ff8b6349b2` | the qualification run below |
+
+The doubles model puts test doubles in place of `mpas_atmphys_cu_gas.F` and
+`mpas_atmphys_pbl_gas.F`. Its source differs from that of `model-qual` and
+`model-qual2` only in `mpas_atmphys_cu_gas.F`. The capture double
+records the exports before any adapter runs, so both captures stay valid
+after the adapter changed.
+
+### Qualification on the 120-km case
+
+This subsection is specific to one run. Replace it from the new run's
+`summary.md` after a rebuild.
+
+- Command, from `0e63e994`, in the toolchain's environment:
+  `testing/chemistry_transport/check_cu_ntiedtke.sh ~/Data/CheMPAS-A/c3-dev/global120 ~/Data/CheMPAS-A/c3-dev/qual-0e63e994 ~/Data/CheMPAS-A/c3-dev/model-qual2/build/atmosphere_model ~/Data/CheMPAS-A/c3-dev/runs/base-off`.
+- Model: `model-qual2`, SHA-256 `1318bc84...`, built from `dce5d967`. No
+  file under `src/` or the `Makefile` changed since then.
+- Run root: `~/Data/CheMPAS-A/c3-dev/qual-0e63e994`, with `summary.json`,
+  `summary.md`, `provenance/` and `checks/`.
+- Result: PASS for every case, 186 checks, exit status 0. The run took 13
+  min 39 s.
+
+| Case | Setting | Checks | Proof from its log | Wall time |
+| --- | --- | --- | --- | --- |
+| `off` | no transport | 27 of 27 | 30 steps, 30 convection calls; transport `F`, `F` | 4:01.56 |
+| `cu` | convective on, PBL off | 43 of 43 | 30 steps, 30 calls; transport `F`, `T`; CU resolved `cu_ntiedtke`, enabled, supported | 4:06.23 |
+| `cu-zero` | as `cu`, `gas_init_zero_NO2.nc`, one hour | 31 of 31 | 5 steps, 5 calls; transport `F`, `T` | 0:50.25 |
+| `cu-ysu` | both on | 49 of 49 | 30 steps, 30 calls; transport `T`, `T`; both resolved, enabled, supported | 4:09.11 |
+| `gate-pbl-only` | PBL on, convective off | 9 of 9 | exit 6, pairing message, no step | 0:03.27 |
+| `gate-mynn` | `bl_mynn`, `sf_mynn`, both on | 9 of 9 | exit 6, pair not qualified, no step | 0:03.29 |
+| `gate-kf` | `cu_kain_fritsch`, convective on | 9 of 9 | exit 6, no adapter, no step | 0:03.25 |
+| `gate-interval` | `config_conv_interval = '00:30:00'`, convective on | 9 of 9 | exit 6, interval not qualified, `DT_CU = 1800`, no step | 0:03.20 |
+
+Every case read its namelist without a record replaced by defaults. Each ran
+the intended model and schemes: `cu_ntiedtke`, `bl_ysu` and
+`sf_monin_obukhov_rev`, or the gate's own. Each had `DT_CU = 720` except
+`gate-interval`. No case left an error log, unless it was a gate meant to
+stop. Every floating-point value of every history and restart file is
+finite.
+
+Disabled path and non-gas fields:
+- `off` is bitwise equal to `runs/base-off`, from the model before the
+  stage, in all 14 history and all 299 restart variables.
+- In `cu` and `cu-ysu`, every non-gas variable is bitwise equal to `off`:
+  11 history and 296 restart variables each.
+
+Budgets, per gas. Per line, |rel| and the column residual must be at most
+`1e-12`. The accumulated `sum(|rel|)` over the run must be at most `1e-8`.
+
+| Case | Process | Gas | Lines | max abs(rel) | max column residual | sum abs(rel) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cu` | CU | qO3 | 30 | `5.75e-19` | `4.31e-16` | `6.41e-18` |
+| `cu` | CU | qNO2 | 30 | `4.36e-19` | `5.03e-16` | `3.65e-18` |
+| `cu` | CU | qNO | 30 | `2.75e-18` | `1.19e-15` | `2.85e-17` |
+| `cu-zero` | CU | qO3 | 5 | `3.42e-19` | `4.29e-16` | `5.34e-19` |
+| `cu-zero` | CU | qNO2 | 5 | 0 | 0 | 0 |
+| `cu-zero` | CU | qNO | 5 | `2.75e-18` | `1.16e-15` | `6.54e-18` |
+| `cu-ysu` | PBL | qO3 | 30 | `3.25e-18` | `1.15e-15` | `2.89e-17` |
+| `cu-ysu` | PBL | qNO2 | 30 | `2.76e-19` | `4.24e-16` | `2.39e-18` |
+| `cu-ysu` | PBL | qNO | 30 | `6.14e-18` | `2.27e-15` | `6.12e-17` |
+| `cu-ysu` | CU | qO3 | 30 | `5.35e-19` | `6.31e-16` | `7.47e-18` |
+| `cu-ysu` | CU | qNO2 | 30 | `2.64e-19` | `4.17e-16` | `3.01e-18` |
+| `cu-ysu` | CU | qNO | 30 | `2.83e-18` | `1.26e-15` | `3.36e-17` |
+
+- Every budget and census line has `refresh = t` and `dt = 720`.
+- Active columns are 16,097 to 26,572 per step.
+- The census counts deep, shallow and mid-level columns at every step:
+  deep from 849 to 3,892, closures 0. At each of the 30 calls, the per-type
+  counts equal those of the 30-call capture.
+- No gas value falls below the nonnegativity floor at any record or in the
+  restart file.
+- In `cu-zero`, `qNO2` is exactly zero at both records and in the restart
+  file.
+
+Gases against `off` (relative difference `|on - off|/|off|`; level 1 is at
+the ground):
+
+| Case | Gas | Check | Result |
+| --- | --- | --- | --- |
+| `cu` | qNO2 | equal within `atol 1e-20`, `rtol 1e-12` | 0 values outside; largest difference `4.34e-24`, relative `4.34e-15` |
+| `cu-ysu` | qNO2 | the same | 0 values outside; largest `4.76e-24`, relative `4.76e-15` |
+| `cu` | qNO | differs by more than `1e-3` somewhere | largest 957 at 04:00, cell 23849, level 41 (15.3 km), 4.09 S 137.12 E; 1.02e-9 against 1.06e-12 kg/kg; above `1e-3` in 40,137 of 40,962 columns at 06:00 |
+| `cu` | qO3 | the same | largest 0.769 at 06:00, cell 6317, level 41 (16.6 km), 10.08 N 82.62 E; 7.40e-8 against 3.20e-7 kg/kg; in 38,256 columns at 06:00 |
+| `cu-ysu` | qNO | the same | largest 901, same place and time as `cu`; in 40,962 columns at 06:00 |
+| `cu-ysu` | qO3 | the same | largest 0.768, same place as `cu`; in 40,850 columns at 06:00 |
+
+The largest relative changes lie near 15 to 17 km. There `off` holds NO
+near its initial minimum of `1e-12` kg/kg, so air carried up from lower
+layers changes it by orders of magnitude. `qNO2` starts uniform at `1e-9`
+kg/kg, so transport must leave it unchanged.
+
+### Two rules amended from captured data
+
+1. **Zero plume water on a face with flux** (`5cc846f8`, `dcb601c8`).
+   - **The scheme.** `cuascn` zeroes the updraft's water at the lowest half
+     level in columns that are not convective yet, and never sets it again.
+     A mid-level column's sub-cloud ramp puts flux on the top face of its
+     lowest layer, so the scheme exports zero water there.
+   - **The adapter now.** A face with flux and plume water exactly zero
+     takes the dry fraction of the layer the air leaves: `fe(k)` for the
+     updraft's face `k+1`, `fe(k+1)` for the downdraft's. Read as water, the
+     zero would make that air perfectly dry.
+   - **Found by** Task 7's capture. It is the updraft's face at export index
+     1 of every mid-level column, one face per column, and no other face:
+     33,621 in calls 6, 18 and 30; 339,427 in all 30 calls.
+2. **Detrainment exported outside the plume** (`486b2f2e`, `dce5d967`).
+   - **The scheme.** It rescales and fixes up its updraft detrainment rate
+     only from `kctop-1` down, and its own tendencies read it only there.
+     Above that, the array keeps what an earlier pass of `cuascn` left.
+     `cuctracer` also copies the rate only for `jk >= kctop-1`. The scheme
+     clears the downdraft's rate itself where no flux enters a layer from
+     above.
+   - **The adapter now.** For both plumes, it drops exported detrainment in
+     a layer that touches no face with that plume's flux. It does so before
+     the scheme's closing rule, and a dropped value is not a closure.
+   - **Found by** the first qualification run (`qual-trial-12365c16`, model
+     `model-qual`).
+     - `cu` and `cu-ysu` stopped at the 13th convection call
+       (2024-10-15_02:24, rank 5, local cell 135). The store rejected
+       detrainment outside the plume.
+     - Over all 30 calls it occurs in 2 of 734,781 columns. Both are
+       shallow, with the detrainment in the second layer above the plume
+       top: 6.15 and 0.447 times the column's largest flux.
+     - The three-call capture held none, which is why it was missed.
+     - The census now also covers all 30 calls. The column with 6.15 is the
+       fixture `ntiedtke_detrainment_outside.txt`.
+   - **Consequence.** Through this adapter, the store can no longer reject
+     detrainment outside the plume. An updraft detrainment exported one
+     layer too high would now show only as closures. The stagger rests on
+     two guards:
+     - against data, the zero closure count over both captures;
+     - in model runs, the qualification's `--max-closed 0`.
+
+### Census of the captured plumes
+
+Two captures, both by the doubles model with `CHEMPAS_TEST_CU_GAS=capture` at
+`config_dt = 720`, read by `measure_cu_ntiedtke.py`:
+
+- `runs/capture-6h`: calls 6, 18 and 30; data in
+  `c3-dev/census/ntiedtke_census.{json,md}`. The six by-rule fixtures and
+  every measurement below come from this capture.
+- `diag-refresh13/capture-all`: all 30 calls of six hours; data in
+  `c3-dev/census/ntiedtke_census_all.{json,md}`. The seventh fixture,
+  `ntiedtke_detrainment_outside.txt`, comes from this capture.
+
+| Columns | calls 6, 18, 30 | all 30 calls |
+| --- | --- | --- |
+| all | 74,834 | 734,781 |
+| deep | 8,599 | 80,423 |
+| shallow | 32,614 | 314,931 |
+| mid-level | 33,621 | 339,427 |
+
+A call holds from 16,097 typed columns (the first, at t = 0) to 26,572 (the
+last). Calls 6, 18 and 30 of the full capture equal the three-call capture
+exactly.
+
+| Item | calls 6, 18, 30 | all 30 calls |
+| --- | --- | --- |
+| columns the adapter rejects | 0 | 0 |
+| columns continuity rejects | 0 | 0 |
+| closures, updraft and downdraft | 0 and 0 | 0 and 0 |
+| typed columns without flux | 0 | 0 |
+| largest `|dp/(g*m_d*(1+qv)) - 1|` | `1.87e-14` | `1.95e-14` |
+| faces with flux and zero plume water (all: mid-level updraft, export index 1) | 33,621 | 339,427 |
+| exported water equal to `qv/(1+qv)` of the layer above within `4e-16`, export index 2: updraft faces | 28,695 of 74,834 | 289,043 of 734,781 |
+| the same, downdraft faces with flux | 369 of 7,905 | 3,610 of 74,118 |
+| exported water equal to `qv` of the layer above | 0 | 0 |
+| columns with detrainment outside the plume (updraft; downdraft) | 0; 0 | 2 shallow; 0 |
+| weak mid-level columns, largest updraft flux below `1e-9` | 15,013 | 149,481 |
+| mid-level faces with flux below `1e-10`, updraft and downdraft | 218,075 and 3,558 | 2,192,988 and 32,012 |
+
+Deep and shallow columns have no face with flux below `1e-10`. The exported
+water is specific humidity, as the adapter reads it.
+
+Courant number (largest outflow over layer mass in one model step) and
+substeps:
+
+| Type | Capture | columns | median | p99 | max | nsub: columns |
+| --- | --- | --- | --- | --- | --- | --- |
+| deep | 3 calls | 8,599 | 0.136 | 0.548 | 1.335 | 1: 8,595; 2: 4 |
+| deep | 30 calls | 80,423 | 0.134 | 0.553 | 3.18 | 1: 80,391; 2: 31; 4: 1 |
+| shallow | 3 calls | 32,614 | 0.230 | 3.394 | 5.226 | 1: 29,937; 2: 1,383; 3: 395; 4: 884; 5: 13; 6: 2 |
+| shallow | 30 calls | 314,931 | 0.235 | 3.394 | 5.226 | 1: 288,889; 2: 13,731; 3: 3,915; 4: 8,257; 5: 135; 6: 4 |
+| mid-level | 3 calls | 33,621 | 0.00439 | 0.185 | 0.4999 | 1: 33,621 |
+| mid-level | 30 calls | 339,427 | 0.00373 | 0.188 | 0.917 | 1: 339,427 |
+
+Largest updraft flux over the 30 calls, in kg m-2 s-1 (exported, moist):
+deep 0.461, shallow 1.34, mid-level 0.188. Columns with a downdraft: deep
+59,142, shallow 20,632, mid-level 8,249.
+
+### Measurements against cuctracer
+
+From the three-call capture only (calls 6, 18 and 30 of 30; 74,834 columns).
+Data: `c3-dev/census/ntiedtke_measurements.{json,md}`.
+
+How to read the tables:
+- Each entry is the mass-weighted relative L1 difference of one-step
+  tendencies, `sum m_d |R_variant - R_production| / sum m_d |R_production|`,
+  per column and species, as median / p99 / max.
+- Species: `bottom`, `aloft` and `gradient`, as in `plume_*.txt`.
+- Step: `dt_x = dt/n`, with `n` the least whole number that gives a Courant
+  number of at most 0.5. Deep `n` goes up to 3, shallow up to 11,
+  mid-level 1.
+- Mid-level "not weak" means the 18,608 mid-level columns whose largest
+  updraft flux is at least `1e-9`.
+
+Each `cuctracer` switch on its own, over every captured column:
+
+| Switch | Type | columns | bottom | aloft | gradient |
+| --- | --- | --- | --- | --- | --- |
+| detrain the entering concentration | deep | 8,599 | 0.00962 / 0.0499 / 0.180 | 0.00138 / 0.00827 / 0.0344 | 0.0102 / 0.0698 / 0.170 |
+| | shallow | 32,614 | 0.0280 / 0.159 / 0.327 | 5.6e-6 / 0.113 / 0.195 | 0.0281 / 0.166 / 0.327 |
+| | mid-level | 33,621 | 0.00037 / 0.134 / 0.307 | 3.0e-5 / 0.0691 / 0.156 | 2.9e-5 / 0.149 / 0.307 |
+| the scheme's moist coordinates | deep | 8,599 | 0.00403 / 0.00806 / 0.00996 | 0.00093 / 0.00234 / 0.00323 | 0.00464 / 0.00810 / 0.00933 |
+| | shallow | 32,614 | 0.00151 / 0.00361 / 0.00740 | 0.00087 / 0.00266 / 0.00573 | 0.00130 / 0.00405 / 0.00789 |
+| | mid-level | 33,621 | 0.00178 / 0.00904 / 0.0133 | 0.00047 / 0.00263 / 0.00454 | 0.00060 / 0.00284 / 0.00993 |
+| cuctracer's masks (`kctop-1`, `kdtop-1`, top layer) | all | 74,834 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| divide by at least the least flux `1e-10` | deep, shallow | 41,213 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| | mid-level | 33,621 | 0 / 1 / 1 | 0 / 0.311 / 0.315 | 0 / 9.42 / 9.65 |
+| | mid-level, not weak | 18,608 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+The least-flux switch acts only in weak mid-level columns. `cuctracer` does
+not transport those: its gate skips every mid-level column.
+
+The next table covers only the columns with a downdraft: deep 6,343, shallow
+2,192 and mid-level 876. A switch that is zero without a downdraft would
+only dilute the median over the other columns.
+
+| Switch | Type | columns | bottom | aloft | gradient |
+| --- | --- | --- | --- | --- | --- |
+| compensate a downdraft with the layer above | deep | 6,343 | 0.305 / 0.405 / 0.406 | 0.740 / 0.868 / 0.903 | 0.0327 / 0.0594 / 0.0842 |
+| | shallow | 2,192 | 0.202 / 0.390 / 0.405 | 0.500 / 0.790 / 0.847 | 0.0721 / 0.0968 / 0.109 |
+| | mid-level | 876 | 0.266 / 0.450 / 0.450 | 0.0597 / 0.772 / 0.836 | 0.0566 / 0.106 / 0.118 |
+| the lowest-layer correction at `dt_x` | all three | 9,411 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| downdraft started 0.5 updraft + 0.5 environment | deep | 6,343 | 0.0499 / 0.129 / 0.150 | 0.00324 / 0.103 / 0.115 | 0.0640 / 0.113 / 0.189 |
+| | shallow | 2,192 | 0.0757 / 0.139 / 0.150 | 0.00837 / 0.114 / 0.213 | 0.110 / 0.160 / 0.228 |
+| | mid-level | 876 | 0.0613 / 0.150 / 0.150 | 0.0200 / 0.123 / 0.142 | 0.0985 / 0.157 / 0.180 |
+| downdraft started 0.1 updraft + 0.9 environment | deep | 6,343 | 0.00997 / 0.0259 / 0.0300 | 0.00065 / 0.0206 / 0.0230 | 0.0128 / 0.0226 / 0.0377 |
+| | shallow | 2,192 | 0.0151 / 0.0278 / 0.0300 | 0.00167 / 0.0228 / 0.0427 | 0.0220 / 0.0320 / 0.0455 |
+| | mid-level | 876 | 0.0123 / 0.0300 / 0.0300 | 0.00401 / 0.0245 / 0.0284 | 0.0197 / 0.0314 / 0.0360 |
+
+- **The "layer above" switch.** It changes the flux by
+  `Nd(f)*(q(f) - q(f-1))` on every face `f` with downdraft flux, whether
+  the net motion there is ascent or subsidence. Production compensates the
+  downdraft upwind, with `q(f-1)`.
+- **The "lowest-layer correction" rows.** They are zero by construction at
+  the cross-check step: at `dt_x` no layer can be emptied, so the
+  correction never fires. Within `cuctracer` it changes no column either.
+- **Transfer from a mixed start.** Measured as the updraft-to-downdraft
+  transfer over the updraft flux on the start face:
+  - 50/50 start: median 0.096 to 0.134, max 0.49;
+  - 10/90 start: median 0.019 to 0.027, max 0.098.
+
+`cuctracer` as a whole against production, on the columns it transports.
+Its gate skips 3,655 of the 32,614 shallow columns and every mid-level
+column:
+
+| Type | columns | bottom | aloft | gradient |
+| --- | --- | --- | --- | --- |
+| deep | 8,599 | 0.298 / 0.431 / 0.474 | 0.686 / 0.865 / 0.906 | 0.0397 / 0.124 / 0.196 |
+| shallow | 28,959 | 0.0385 / 0.350 / 0.457 | 0.00225 / 0.648 / 0.847 | 0.0401 / 0.174 / 0.328 |
+
+The largest value, 0.906478, sets the Fortran cross-check's frozen bound at
+1.5 times it, 1.35972.
+
+**The largest difference from `cuctracer` is its compensation of
+downdrafts.** On its own that switch gives deep aloft 0.903. Production
+compensates upwind and `cuctracer` with the layer above. Which one to use
+is an open design question for the user. This stage did not change it.
+
+What `cuctracer` would do at the model step `dt = 720` s, beyond its gate:
+- it scales the fluxes (`zmfs < 1`) in 3 of the 8,599 deep columns, down to
+  a factor of 0.635;
+- it scales them in 2,343 of the 28,959 shallow columns it transports, down
+  to 0.267.
+
+Production substeps instead.
+
+### Humidity terms
+
+These come from the three-call capture, measured by Task 8. The plan
+expected them below 1 percent and made a larger value a finding to report
+before Task 9. They were reported and accepted at that gate. As measured:
+
+| Term | Largest | Below 1 % |
+| --- | --- | --- |
+| face statistic `|fu*(1+qv) - 1|`, faces with moist flux `>= 1e-10` | 0.998 % (deep updraft) | yes |
+| the same, mid-level faces with moist flux `< 1e-10` | 1.91 % unweighted (downdraft); weighted by the face's flux over the column's largest, 0.772 % (updraft) | no, unweighted |
+| reconciled detrainment, over the column's largest moist flux | 0.711 % (mid-level updraft) | yes |
+| reconciled entrainment, over the column's largest moist flux | 0.470 % (mid-level updraft) | yes |
+| tendency against the environment-only form | mid-level 1.31 % (a weak column, largest flux `1e-10`); mid-level not weak 0.904 %; deep 0.602 %; shallow 0.476 % | no, in a weak mid-level column |
+| tendency against plume water misread as a mixing ratio | 0.094 % | yes |
+| tendency against no conversion | deep 2.02 %, shallow 2.16 %, mid-level 2.46 % | no |
+
+- The face statistic is the departure from the scheme's own exchange. Its
+  deep-updraft maximum, 0.998 %, lies just below the line.
+- The tendency against no conversion is the size of the conversion itself:
+  the plume's and the environment's dry fractions differ from 1 by the
+  specific humidity of the air. At the deep and shallow median it is 1.1 to
+  1.6 %; at the largest, 1.8 to 2.5 %. These are the values as measured.
+
+### Not verified in C3
+
+- No comparison with observations; no physical validation.
+- Restart, other rank counts and other convection intervals belong to C5.
+- The face that detrained air leaves through (`fuo`, `fdo` in the adapter)
+  rests on a reading of the scheme. No data test it.
+- The measurement mode of `measure_cu_ntiedtke.py` has no automated test.
+- The measurements cover 3 of the 30 calls.
 
 ## Verification and completion criteria
 
