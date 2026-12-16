@@ -179,14 +179,53 @@ def test_downdraft_ending_at_the_lowest_half_level_closes():
     assert p.ok and p.nclosed == 1 and p.closed_up == [(3, 0.25)] and float(p.Du[2]) == 0.5
 
 
-def test_updraft_detrainment_one_layer_up_closes_two_layers_and_fails_continuity():
+def same_plumes(p, q):
+    """Two adapter results are equal in every output (exact Decimals) and in their closures."""
+    return (p.ok == q.ok and p.Mu == q.Mu and p.Du == q.Du and p.Nd == q.Nd and p.Dd == q.Dd
+            and p.closed_up == q.closed_up and p.closed_down == q.closed_down)
+
+
+def test_detrainment_outside_the_plume_is_dropped():
+    # the updraft's top face is face 5: layer 6 is two layers above it, and detru(6) = 5 there is dropped; the
+    # downdraft has flux on faces 2 to 4, and detrd(4) lies in layer 5 (faces 5 and 6, neither with downdraft
+    # flux; face 5 carries the updraft's), so it is dropped too
+    without = adapt(hand_export())
+    for key, k, value in (("du", 5, 5.0), ("dd", 3, 0.5)):
+        e = hand_export()
+        e[key][k] = value
+        p = adapt(e)
+        assert p.ok and p.nclosed == 0 and same_plumes(p, without), key
+        op = nr.entrainment(p.Mu, p.Du, p.Nd, p.Dd)
+        assert op.ok and floats(op.Eu) == EU_DRY and floats(op.Ed) == ED_DRY, key
+
+
+def test_updraft_detrainment_one_layer_up_shows_only_as_two_closures():
+    # the 3/2 exported in layer 6 touches no face with updraft flux and is dropped; layers 3 and 5 close
     e = hand_export()
     e["du"] = [0.0] + e["du"][:-1]
     p = adapt(e)
     assert p.ok and p.nclosed == 2 and [k for k, _ in p.closed_up] == [3, 5] and p.closed_down == []
-    assert p.Du[5] > 0 and p.Mu[5] == 0 and p.Mu[6] == 0
+    assert p.Du[5] == 0 and p.Mu[5] == 0 and p.Mu[6] == 0
     op = nr.entrainment(p.Mu, p.Du, p.Nd, p.Dd)
-    assert not op.ok and "outside" in op.reason and all(v == 0 for v in op.Eu + op.Ed)
+    assert op.ok
+
+
+def test_scan_finds_detrainment_outside_the_plume():
+    e = hand_export()
+    up, down = nr.detrainment_outside(e["mfu"], e["mfd"], e["du"], e["dd"])
+    assert not up.any() and not down.any()          # layer 5 touches the updraft's top face, face 5
+    e["du"][5] = 5.0
+    e["dd"][3] = 0.5
+    up, down = nr.detrainment_outside(e["mfu"], e["mfd"], e["du"], e["dd"])
+    assert up.tolist() == [0.0] * 5 + [5.0] and down.tolist() == [0.0] * 4 + [0.5, 0.0]
+    # below a plume: a downdraft with flux on face 4 only, whose detrd(1) lies in layer 2 (faces 2 and 3)
+    below = dict(hand_export(), mfd=[0.0, 0.0, -1.0, 0.0, 0.0, 0.0], dd=[0.25, 0.0, 0.0, 0.0, 0.0, 0.0])
+    # leading axes over columns
+    columns = [hand_export(), e, below]
+    up, down = nr.detrainment_outside(*(np.array([c[key] for c in columns]) for key in ("mfu", "mfd", "du", "dd")))
+    assert up.shape == down.shape == (3, 6)
+    assert up.tolist() == [[0.0] * 6, [0.0] * 5 + [5.0], [0.0] * 6]
+    assert down.tolist() == [[0.0] * 6, [0.0] * 4 + [0.5, 0.0], [0.0, 0.25] + [0.0] * 4]
 
 
 def test_nan_plume_water_only_where_there_is_no_flux():

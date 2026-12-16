@@ -17,13 +17,18 @@
 !     layer up); one humidity in both conventions; plume water that changes between faces; zero plume water on
 !     faces with flux, which takes the environment's dry fraction of the layer the air leaves (below the face for
 !     the updraft, above it for the downdraft), and plume water of 1e-300 there, which is plume water; the
-!     closure of a downdraft ending at the lowest half level, counted only above roundoff; NaN plume water on
-!     faces without flux, which must never be compared (with gfortran this program stops on an invalid
-!     floating-point operation); every rejection, with zero outputs.
+!     closure of a downdraft ending at the lowest half level, counted only above roundoff; detrainment exported
+!     in a layer that touches no face with that plume's flux (the updraft's two layers above its top face, and
+!     the downdraft's that the export's stagger puts in a layer with updraft flux only), dropped, so that every
+!     output equals bitwise that of the export without it; NaN plume water on faces without flux, which must
+!     never be compared (with gfortran this program stops on an invalid floating-point operation); every
+!     rejection, with zero outputs.
 !   - cu_gas_cache_store_ntiedtke_column: the adapter, then the store; the census of a refresh after storing one
-!     column of each type and one closed layer, kept until the next refresh and cleared by finalize; an export
-!     with the updraft's detrainment one layer up, closed by the adapter and then rejected by the store; exports
-!     that do not match the cache, and a NaN export, stored as invalid and inactive.
+!     column of each type and one closed layer, kept until the next refresh and cleared by finalize; the
+!     updraft's detrainment outside the plume, dropped, stored and counted under its type with no closure; an
+!     export with the updraft's detrainment one layer up, closed twice by the adapter, its detrainment above the
+!     plume dropped, and stored, so that only its closures show it; exports that do not match the cache, and a
+!     NaN export, stored as invalid and inactive.
 !   - cu_gas_capability: convection off is supported at any interval and thread count; new Tiedtke is supported
 !     at the default interval with one thread; Grell-Freitas is not qualified yet; any other scheme has no
 !     adapter; an active scheme at a nondefault interval or with two threads is rejected, the scheme named
@@ -80,6 +85,10 @@ program test_cu_gas
    real(RKIND) :: Mu1(na+1,1), Du1(na,1), Nd1(na+1,1), Dd1(na,1), Eu1(na,1), Ed1(na,1)
    real(RKIND) :: Mu2(na+1,2), Dd7(na+1,1)
    integer :: nclosed
+   ! the adapter's outputs saved for comparison (save_outputs, same_as_saved)
+   real(RKIND) :: Mu1s(na+1,1), Du1s(na,1), Nd1s(na+1,1), Dd1s(na,1)
+   integer :: nclosed_s
+   logical :: ok_s
 
    ! thin upper layers: four species (gradient, pulse, uniform, zero) on m_d falling by 100 over the column
    real(RKIND), parameter :: dt_thin = 720.0_RKIND
@@ -471,6 +480,35 @@ program test_cu_gas
    call adapt()
    call check(ok .and. nclosed == 0 .and. Dd1(2,1) == 0.5_RKIND, 'a closure of roundoff size is made, not counted')
 
+   ! ---- detrainment exported in a layer that touches no face with that plume's flux
+   ! The scheme leaves such values where its final plume never reads them; the adapter drops them before its
+   ! closing rule, and a dropped value is no closure. The updraft's top face is face 5 (mfu(4)): layer 5, just
+   ! above it, touches it and keeps its detrainment (the dry hand export's Du(5) = 3/2), but layer 6, between faces
+   ! 6 and 7, is two layers above it. detru(6) = 5, more than the column's largest flux, must leave every output
+   ! bit for bit as in the dry hand export.
+   call hand_export()
+   call adapt()
+   call save_outputs()
+   call hand_export()
+   detru(6) = 5.0_RKIND
+   call adapt()
+   call check(ok .and. same_as_saved(), 'updraft detrainment two layers above its top face: dropped, every '// &
+              'output and nclosed bitwise as without it')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. all(Eu1(:,1) == Eu_dry) .and. all(Ed1(:,1) == Ed_dry), &
+              'updraft detrainment outside the plume: cu_gas_operator accepts the result, Eu and Ed exact')
+   ! The downdraft has flux on faces 2 to 4 (mfd(1:3)), and the export holds its detrainment in layer k+1 at k:
+   ! detrd(4) = 1/2 lies in layer 5, between faces 5 and 6, neither of which carries downdraft flux (face 5
+   ! carries the updraft's). Without the stagger it would lie in layer 4, which touches face 4.
+   call hand_export()
+   detrd(4) = 0.5_RKIND
+   call adapt()
+   call check(ok .and. same_as_saved(), 'downdraft detrainment that the stagger puts in a layer with no '// &
+              'downdraft flux on either face: dropped, every output and nclosed bitwise as without it')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. all(Eu1(:,1) == Eu_dry) .and. all(Ed1(:,1) == Ed_dry), &
+              'downdraft detrainment outside the plume: cu_gas_operator accepts the result, Eu and Ed exact')
+
    ! ---- NaN plume water
    nan = ieee_value(1.0_RKIND, ieee_quiet_nan)
    call hand_export()
@@ -632,21 +670,35 @@ program test_cu_gas
    call check(all(counts == [4, 0, 0, 0, 0]) .and. .not. any([(cu_gas_active(k), k = 1, 4)]), &
               'census of the next refresh: 4 columns, no convection, nothing active')
 
-   ! the updraft's detrainment exported one layer up: the adapter closes layers 3 and 5 (two closures) and
-   ! returns detrainment above the updraft's top face, which the store rejects
+   ! the updraft's detrainment two layers above its top face is dropped: the deep column is stored and active,
+   ! and the census counts it under its type with no closure
+   call hand_export()
+   detru(6) = 5.0_RKIND
+   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
+   call check(ok .and. cu_gas_active(1), 'new Tiedtke, updraft detrainment outside the plume: stored and active')
+   call store_empty_columns()
+   call cu_gas_cache_refreshed(1440.0_RKIND, 720.0_RKIND)
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 1, 0, 0, 0]), &
+              'census with the updraft detrainment outside the plume: 1 deep column, no layer closed')
+
+   ! The updraft's detrainment exported one layer up: the adapter closes layers 3 and 5 (two closures) and drops
+   ! the 3/2 now exported in layer 6, which touches no face with updraft flux. Before the drop, the store rejected
+   ! this export for its detrainment above the updraft. Now the store accepts it: an export shifted one layer up,
+   ! like one shifted down, is seen only through its closures in the census.
    call hand_export()
    detru = eoshift(detru, -1)
    call adapt()
-   call check(ok .and. nclosed == 2 .and. Du1(6,1) > 0.0_RKIND .and. all(Mu1(6:7,1) == 0.0_RKIND), &
-              'new Tiedtke, updraft detrainment one layer up: the adapter closes two layers and detrains above '// &
-              'the updraft')
-   call hand_export()
+   call check(ok .and. nclosed == 2 .and. Du1(6,1) == 0.0_RKIND .and. all(Mu1(6:7,1) == 0.0_RKIND), &
+              'new Tiedtke, updraft detrainment one layer up: the adapter closes two layers and drops the '// &
+              'detrainment above the updraft')
    call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
-   call check(ok .and. cu_gas_active(1), 'new Tiedtke: column 1 stored active again')
-   detru = eoshift(detru, -1)
-   call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
-   call check(.not. ok .and. .not. cu_gas_active(1), &
-              'new Tiedtke, updraft detrainment one layer up: rejected by the store, inactive')
+   call check(ok .and. cu_gas_active(1), 'new Tiedtke, updraft detrainment one layer up: stored and active')
+   call store_empty_columns()
+   call cu_gas_cache_refreshed(2160.0_RKIND, 720.0_RKIND)
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 1, 0, 0, 2]), &
+              'census with the updraft detrainment one layer up: 1 deep column, its 2 closures counted')
 
    ! exports that do not match the cache, and a NaN export: invalid and inactive
    call hand_export()
@@ -810,6 +862,37 @@ contains
       rejected = .not. ok .and. nclosed == 0 .and. all(Mu1 == 0.0_RKIND) .and. all(Du1 == 0.0_RKIND) .and. &
                  all(Nd1 == 0.0_RKIND) .and. all(Dd1 == 0.0_RKIND)
    end function rejected
+
+   ! save the adapter's last outputs, for same_as_saved
+   subroutine save_outputs()
+      Mu1s = Mu1
+      Du1s = Du1
+      Nd1s = Nd1
+      Dd1s = Dd1
+      nclosed_s = nclosed
+      ok_s = ok
+   end subroutine save_outputs
+
+   ! the adapter's last outputs equal the saved ones, bit for bit
+   logical function same_as_saved()
+      same_as_saved = (ok .eqv. ok_s) .and. nclosed == nclosed_s .and. &
+                      all(transfer(Mu1, [0_I8KIND]) == transfer(Mu1s, [0_I8KIND])) .and. &
+                      all(transfer(Du1, [0_I8KIND]) == transfer(Du1s, [0_I8KIND])) .and. &
+                      all(transfer(Nd1, [0_I8KIND]) == transfer(Nd1s, [0_I8KIND])) .and. &
+                      all(transfer(Dd1, [0_I8KIND]) == transfer(Dd1s, [0_I8KIND]))
+   end function same_as_saved
+
+   ! store columns 2 to 4 of the cache without convection
+   subroutine store_empty_columns()
+      real(RKIND) :: zero(na)
+      logical :: stored
+      integer :: icol
+
+      zero = 0.0_RKIND
+      do icol = 2, 4
+         call cu_gas_cache_store_ntiedtke_column(icol, 0, zero, zero, zero, zero, zero, zero, zero, stored)
+      end do
+   end subroutine store_empty_columns
 
    subroutine expect_adapter_rejected(name)
       character(len=*), intent(in) :: name

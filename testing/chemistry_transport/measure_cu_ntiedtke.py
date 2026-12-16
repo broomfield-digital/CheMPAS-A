@@ -29,9 +29,17 @@ Writes the census to OUT and its tables (markdown) to standard output:
     humidity qv(3)/(1+qv(3)) within 4e-16 relative, and on which it equals the mixing ratio qv(3). A match to the
     mixing ratio, or no match to the specific humidity, is a finding;
   - faces with flux below the scheme's least flux, 1e-10 kg m-2 s-1, by type and plume (a count: there the
-    scheme divides the water flux by 1e-10, not by the flux, so the plume water means nothing).
+    scheme divides the water flux by 1e-10, not by the flux, so the plume water means nothing);
+  - exported detrainment in a layer that touches no face with that plume's flux, which the adapter drops
+    (ntiedtke_reference.detrainment_outside): columns by type and plume, layers by plume and side, and each such
+    layer with its column, its side of the plume (above the plume's highest face with flux, below its lowest,
+    within its faces with flux, or "no flux" when the plume has none), how many layers it lies from that face
+    (the layer that touches the face counts 1, so a layer outside the plume counts at least 2) and its
+    detrainment over the column's largest flux. For the updraft a count; for the downdraft a finding, since the
+    scheme clears the downdraft's detrainment itself where no flux enters a layer from above.
 Exits 1 when there is a finding: a rejected column, a closure other than the expected one, zero plume water on a
-face with flux other than the expected one, or plume water that does not follow the specific convention.
+face with flux other than the expected one, plume water that does not follow the specific convention, or
+downdraft detrainment outside the plume.
 
 Usage: measure_cu_ntiedtke.py CAPTURE_DIR --measure --json OUT [--dt 720]
 
@@ -83,6 +91,7 @@ WEAK_FLUX = 1e-9                     # kg m-2 s-1; a column whose largest updraf
 LEAST_FLUX = 1e-10                   # kg m-2 s-1; new Tiedtke's least flux, cmfcmin
 CONVENTION_INDEX = 2                 # export index of the plume-water convention check (face 3)
 CONVENTION_RTOL = 4e-16
+SIDES = ("above", "below", "within", "no flux")      # where a layer outside the plume lies
 
 
 def type_name(ktype):
@@ -114,6 +123,27 @@ def plume_water(column):
     weak = {"updraft": c.mfu, "downdraft": -c.mfd}
     return dict(zero_water=zero, convention=convention,
                 below_least_flux={plume: int(np.sum(flux[plume] & (weak[plume] < LEAST_FLUX))) for plume in PLUMES})
+
+
+def detrainment_outside(column):
+    """The layers of one captured column with exported detrainment outside the plume, as (plume, layer k from the
+    ground, side, layers from the face, detrainment); side and layers from the face as in the module docstring."""
+    c = column
+    found = []
+    for plume, flux, amounts in zip(PLUMES, (c.mfu > 0, c.mfd < 0),
+                                    nr.detrainment_outside(c.mfu, c.mfd, c.detru, c.detrd)):
+        faces = np.nonzero(flux)[0] + 2                  # export index k (1-based) is on face k + 1
+        for k in (int(i) + 1 for i in np.nonzero(amounts > 0)[0]):     # layer k, between faces k and k + 1
+            if not faces.size:
+                side, count = "no flux", None
+            elif k > faces.max():
+                side, count = "above", k - int(faces.max()) + 1
+            elif k + 1 < faces.min():
+                side, count = "below", int(faces.min()) - k
+            else:
+                side, count = "within", None
+            found.append((plume, k, side, count, float(amounts[k - 1])))
+    return dict(outside=found)
 
 
 def stats(values):
@@ -237,6 +267,20 @@ def census(summaries, capture_dir, dt):
                                                   for plume in PLUMES}
                                            for t, name in zip(types, names)}}
 
+    outside = [(e, s) for s in summaries for e in s["outside"]]
+    out["detrainment_outside"] = {
+        "columns_by_type_and_plume": {name: {plume: sum(1 for s in summaries if s["ktype"] == t
+                                                        and any(e[0] == plume for e in s["outside"]))
+                                             for plume in PLUMES}
+                                      for t, name in zip(types, names)},
+        "layers_by_plume_and_side": {plume: {side: sum(1 for e, _ in outside if e[0] == plume and e[2] == side)
+                                             for side in SIDES}
+                                     for plume in PLUMES},
+        "layers": [dict(where(s), plume=p, layer=k, side=side, layers_from_face=n, detrainment=amount,
+                        relative_to_largest_flux=amount / s["largest_flux"] if s["largest_flux"] > 0 else None)
+                   for (p, k, side, n, amount), s in outside],
+    }
+
     findings = []
     if out["adapter_rejected"]:
         findings.append(f"{len(out['adapter_rejected'])} columns rejected by the adapter")
@@ -255,6 +299,10 @@ def census(summaries, capture_dir, dt):
         if not counts["specific"]:
             findings.append(f"{plume} plume water equals the specific humidity {convention['specific']} on no face "
                             f"at export index {CONVENTION_INDEX}")
+    down = sum(row["downdraft"] for row in out["detrainment_outside"]["columns_by_type_and_plume"].values())
+    if down:
+        findings.append(f"{down} columns with downdraft detrainment in a layer that touches no face with downdraft "
+                        f"flux (the scheme clears those values itself)")
     out["findings"] = findings
     return out
 
@@ -351,6 +399,31 @@ def tables(c):
     lines.append("")
     lines.append("Updraft faces are every column's face at the export index; downdraft faces those with downdraft "
                  "flux.")
+
+    out = c["detrainment_outside"]
+    lines += ["", "## Detrainment outside the plume", "",
+              "Exported detrainment in a layer that touches no face with that plume's flux, which the adapter drops. "
+              "Side: above the plume's highest face with flux, below its lowest, within its faces with flux, or no "
+              "flux (the plume has none). Layers from the face: the layer that touches that face counts 1, so a "
+              "layer outside the plume counts at least 2. Downdraft detrainment outside the plume is a finding (the "
+              "scheme clears it itself); updraft detrainment is a count.", "",
+              "Columns, by type and plume:", "",
+              "| Type | updraft | downdraft |", "| --- | --- | --- |"]
+    for name, row in out["columns_by_type_and_plume"].items():
+        lines.append(f"| {name} | {row['updraft']} | {row['downdraft']} |")
+    lines += ["", "Layers, by plume and side:", "",
+              "| Plume | " + " | ".join(SIDES) + " |", "| --- " * (1 + len(SIDES)) + "|"]
+    for plume, row in out["layers_by_plume_and_side"].items():
+        lines.append(f"| {plume} | " + " | ".join(str(row[side]) for side in SIDES) + " |")
+    lines += ["", "| Rank | Refresh | t [s] | Cell | Type | Plume | Layer | Side | layers from the face | "
+              "detrainment [kg m-2 s-1] | over the column's largest flux |", "| --- " * 11 + "|"]
+    for e in out["layers"]:
+        n = "-" if e["layers_from_face"] is None else e["layers_from_face"]
+        r = "-" if e["relative_to_largest_flux"] is None else f"{e['relative_to_largest_flux']:.4g}"
+        lines.append(f"| {e['rank']} | {e['refresh']} | {e['time']:g} | {e['iCell']} | {type_name(e['ktype'])} | "
+                     f"{e['plume']} | {e['layer']} | {e['side']} | {n} | {e['detrainment']:.4e} | {r} |")
+    if not out["layers"]:
+        lines.append("| none | | | | | | | | | | |")
     lines += [""] + [f"FINDING: {f}" for f in c["findings"]]
     return "\n".join(lines)
 
@@ -726,7 +799,7 @@ def main(argv=None):
         print(measurement_tables(c))
         print(f"\nmeasurements of {c['columns']} columns written to {args.json}")
         return 1 if c["findings"] else 0
-    summaries = [dict(nr.summary(column), **plume_water(column))
+    summaries = [dict(nr.summary(column), **plume_water(column), **detrainment_outside(column))
                  for column in nr.iter_capture(args.capture_dir, args.dt)]
     c = census(summaries, args.capture_dir, args.dt)
     args.json.parent.mkdir(parents=True, exist_ok=True)

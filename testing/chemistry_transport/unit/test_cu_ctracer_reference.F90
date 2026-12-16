@@ -28,7 +28,9 @@
 !   - the m_d-weighted L1 difference between the production tendency and cuctracer's, over the production
 !     tendency's L1 norm, is within l1_bound, for each species that is neither uniform nor zero.
 ! cuctracer skips mid-level convection: on the mid-level column it must return exactly zero, and the L1 check is
-! not made there.
+! not made there. cuctracer reads the updraft's detrainment only from layer kctop-1 (counted from the top, the layer
+! just above the plume's top face) down, so it never reads the detrainment higher up that the detrainment_outside
+! column exports and the production adapter drops.
 program test_cu_ctracer_reference
 
    use mpas_kind_types, only: RKIND
@@ -49,9 +51,9 @@ program test_cu_ctracer_reference
    ! (measure_cu_ntiedtke.py --measure on the six-hour 120-km capture, measured 2026-12-15: 0.906478, the
    ! aloft species in a deep column; the downdraft's compensation with the layer above makes most of it).
    real(RKIND), parameter :: l1_bound = 1.5_RKIND*0.906478_RKIND
-   character(len=*), parameter :: cases(6) = [character(len=20) :: 'deep_max_courant', 'deep_median', &
+   character(len=*), parameter :: cases(7) = [character(len=20) :: 'deep_max_courant', 'deep_median', &
                                               'deep_max_downdraft', 'shallow_median', 'midlevel_max_base', &
-                                              'shallow_max_courant']
+                                              'shallow_max_courant', 'detrainment_outside']
    type(column_set) :: set
    type(direct_output) :: dout
    logical, dimension(ncol) :: ldcum, lddraf

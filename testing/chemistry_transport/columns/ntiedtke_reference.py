@@ -17,6 +17,7 @@ Three parts, each written from its rule and not from the Fortran:
 
        moist faces        Mm(1) = 0, Mm(k+1) = mfu(k);    Nm(1) = 0, Nm(k+1) = -mfd(k)
        moist detrainment  Dum(k) = du(k);    Ddm(1) = Nm(2), Ddm(k) = dd(k-1) for k = 2..nz
+                          but Dum(k) = 0 where Mm(k) = Mm(k+1) = 0, and Ddm(k) = 0 where Nm(k) = Nm(k+1) = 0
        the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
                           a closure is a raise by more than 1e-12*max(max(Mm), max(Nm)), counted per plume
        moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
@@ -33,6 +34,12 @@ Three parts, each written from its rule and not from the Fortran:
    the top face of the lowest layer of every mid-level column), so that face takes the dry fraction of the layer
    the air leaves: the layer below the face for the updraft, the layer above it for the downdraft (mfd(nz) = 0,
    so that layer exists).
+
+   Exported detrainment in a layer that touches no face with that plume's flux is not part of the final plume
+   and is dropped before the scheme's rule, which then raises it to max(0, 0) = 0: a dropped value is not a
+   closure. New Tiedtke fixes up its updraft detrainment only from the layer just above the updraft's top face
+   down and reads it only there; above, the array keeps what an earlier pass of the updraft left. It clears the
+   downdraft's detrainment itself where no flux enters a layer from above.
 
    The export is rejected, with zero outputs, unless the seven arrays have one size; mfu, mfd, du, dd and qv
    are finite; mfu >= 0, mfd <= 0, du >= 0, dd >= 0, qv >= 0; mfu(nz) = mfd(nz) = dd(nz) = 0; and qtu (qtd) is
@@ -82,7 +89,8 @@ Three parts, each written from its rule and not from the Fortran:
    layer above's moist mass per step (moist_courant), which a step chosen by cross_check_step avoids. Its indices
    come from the fluxes (scheme_indices). Half level jk, counted from the top, is face nz + 2 - jk.
 
-Also: the five species of the plume fixtures on nz layers, and the cloud-base face of a captured updraft.
+Also: the five species of the plume fixtures on nz layers, the cloud-base face of a captured updraft, and a
+vectorized scan of the raw exports for the detrainment that the adapter drops.
 """
 import math
 from dataclasses import dataclass, field
@@ -268,6 +276,11 @@ def adapt(mfu, mfd, du, dd, qtu, qtd, qv, fractions="plume"):
         Nm = [ZERO] + [-dec(v) for v in mfd]
         Dum = [dec(v) for v in du]
         Ddm = [Nm[1]] + [dec(v) for v in dd[:-1]]
+        for k in range(nz):              # layer k + 1 lies between faces k + 1 and k + 2, Mm[k] and Mm[k + 1]
+            if Mm[k] == 0 and Mm[k + 1] == 0:
+                Dum[k] = ZERO
+            if Nm[k] == 0 and Nm[k + 1] == 0:
+                Ddm[k] = ZERO
         tol = CLOSURE_FRACTION * max(max(Mm), max(Nm))
         closed_up, closed_down = [], []
         for k in range(nz):
@@ -702,7 +715,7 @@ def one_step(fl, q, v, dt=None, ix=None):
     return R
 
 
-# ---------------------------------------------------------------- species and cloud base
+# ---------------------------------------------------------------- species, cloud base, detrainment outside the plume
 
 def species(nz):
     """The five species of the plume fixtures on nz layers [kg/kg]: two bottom layers, a pulse in layer 9, a
@@ -739,3 +752,19 @@ def cloud_base(mfu, p, ktype):
         if np.all(np.abs(mfu[g - 2] - ramp) <= RAMP_RTOL * flux):
             base = (b, float(flux))
     return base
+
+
+def detrainment_outside(mfu, mfd, detru, detrd):
+    """(updraft, downdraft): the exported detrainment in each layer that touches no face with that plume's flux,
+    the detrainment the adapter drops, and 0 in every other layer. The exports may have leading axes over
+    columns; the last axis is over layers k = 1..nz from the ground, and the results have the exports' shape.
+    Layer k lies between faces k and k+1, which carry mfu(k-1) and mfu(k) (the ground face carries none); the
+    updraft's detrainment there is detru(k), the downdraft's detrd(k-1) (in layer 1 the adapter takes what
+    reaches face 2, which is never outside the downdraft)."""
+    mfu, mfd, detru, detrd = (np.asarray(a, dtype=np.float64) for a in (mfu, mfd, detru, detrd))
+    pad = [(0, 0)] * (mfu.ndim - 1) + [(1, 0)]           # a face without flux below the lowest layer
+    up, down = np.pad(mfu > 0, pad), np.pad(mfd < 0, pad)
+    up_touches = up[..., :-1] | up[..., 1:]
+    down_touches = down[..., :-1] | down[..., 1:]
+    down_detrainment = np.pad(detrd[..., :-1], pad)
+    return np.where(up_touches, 0.0, detru), np.where(down_touches, 0.0, down_detrainment)

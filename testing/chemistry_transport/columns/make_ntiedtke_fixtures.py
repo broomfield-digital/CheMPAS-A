@@ -14,6 +14,12 @@ index (n-1)//2 when sorted by Courant number):
     largest_closure       the column with the largest closure of the scheme's rule, if any
     shallow_max_courant   the shallow column with the largest Courant number (it must take at least five
                           substeps: the largest Courant numbers of the 120-km case are in shallow columns)
+    detrainment_outside   only with --all-calls CAPTURE_ALL, a capture of all convection calls: the column of
+                          that capture with the largest detrainment outside the plume over its largest flux. That
+                          is exported detrainment in a layer that touches no face with that plume's flux, which
+                          the adapter drops. A vectorized scan of the raw arrays finds the candidates
+                          (ntiedtke_reference.detrainment_outside, columns with flux), so only those go through
+                          the decimal adapter
 
 For each, the reference is the five species of the plume fixtures after one step dt under the column's dry
 plumes, in the 50-digit decimal layer-budget form (ntiedtke_reference.kernel), rounded once to double.
@@ -26,7 +32,8 @@ at most 0.8 there, so that it does not scale the fluxes. At dt_x: new Tiedtke's 
 (ntiedtke_reference.tendency), and the tendency of the one-step variant that reproduces cuctracer
 (ntiedtke_reference.CUCTRACER, with the gases as they are).
 
-Usage: make_ntiedtke_fixtures.py CAPTURE_DIR [OUTDIR] [--dt 720]   (OUTDIR default: this directory)
+Usage: make_ntiedtke_fixtures.py CAPTURE_DIR [OUTDIR] [--all-calls CAPTURE_ALL] [--dt 720]
+(OUTDIR default: this directory)
 Each fixture is written to ntiedtke_<name>.txt:
     # comment (the rule, the captured column, ktype, courant, nsub and "nclosed N", the closures the adapter
       made, which unit/test_cu_ntiedtke_column.F90 reads)
@@ -98,6 +105,42 @@ def choose(summaries):
     return [(name, rule, s) for name, rule, s in rules if s is not None]
 
 
+def outside_candidates(capture_dir):
+    """{(rank, refresh, cell): detrainment outside the plume over the column's largest flux, the largest over its
+    layers and both plumes} of the columns with flux in capture_dir that have detrainment outside the plume, by a
+    vectorized scan of the raw arrays."""
+    found = {}
+    index = {name: i for i, name in enumerate(nr.FIELDS)}
+    for rank, path in nr.capture_files(capture_dir).items():
+        for ordinal, _, _, records in nr.blocks(path):
+            if not len(records):
+                continue
+            mfu, mfd, detru, detrd = (records["v"][:, index[name], :].astype(np.float64)
+                                      for name in ("mfu", "mfd", "detru", "detrd"))
+            up, down = nr.detrainment_outside(mfu, mfd, detru, detrd)
+            flux = np.maximum(np.maximum(mfu.max(axis=1), (-mfd).max(axis=1)), 0.0)
+            outside = np.maximum(up.max(axis=1), down.max(axis=1))
+            for i in np.nonzero((outside > 0) & (flux > 0))[0]:
+                found[(rank, ordinal, int(records["iCell"][i]))] = float(outside[i] / flux[i])
+    return found
+
+
+def choose_outside(capture_dir, dt):
+    """(rule, summary, column) of the detrainment_outside fixture in capture_dir, or None: of the candidates of
+    outside_candidates, the accepted column whose Courant number is not within 1e-6 of an integer with the largest
+    detrainment outside the plume over its largest flux."""
+    ratios = outside_candidates(capture_dir)
+    columns = {(c.rank, c.ordinal, c.iCell): c for c in nr.iter_capture(capture_dir, dt)
+               if (c.rank, c.ordinal, c.iCell) in ratios}
+    eligible = [s for s in (nr.summary(c) for c in columns.values()) if s["continuity_ok"] and not s["near_integer"]]
+    s = largest(eligible, lambda s: ratios[key(s)])
+    if s is None:
+        return None
+    rule = (f"the column with the largest detrainment outside the plume over its largest flux, "
+            f"{ratios[key(s)]:.4g}, in a capture of all calls")
+    return rule, s, columns[key(s)]
+
+
 def rows(a):
     return [" ".join(f"{v:.17e}" for v in r) for r in np.atleast_2d(a)]
 
@@ -149,6 +192,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("capture_dir")
     parser.add_argument("outdir", nargs="?", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--all-calls", type=Path, metavar="CAPTURE_ALL",
+                        help="a capture of all convection calls, for the detrainment_outside fixture")
     parser.add_argument("--dt", type=float, default=720.0, help="model time step [s] (default 720)")
     args = parser.parse_args(argv)
 
@@ -166,6 +211,16 @@ def main(argv=None):
             assert nsub >= 5, f"the shallow column with the largest Courant number takes {nsub} < 5 substeps"
         (args.outdir / f"ntiedtke_{name}.txt").write_text(text)
         print(f"wrote ntiedtke_{name}.txt: rank {s['rank']} refresh {s['ordinal']} cell {s['iCell']}, "
+              f"ktype {s['ktype']}, courant {float(courant):.6f}, nsub {nsub}")
+    if args.all_calls is not None:
+        outside = choose_outside(args.all_calls, args.dt)
+        if outside is None:
+            print("no accepted column has detrainment outside the plume: no detrainment_outside fixture")
+            return
+        rule, s, column = outside
+        text, nsub, courant = fixture("detrainment_outside", rule, s, column)
+        (args.outdir / "ntiedtke_detrainment_outside.txt").write_text(text)
+        print(f"wrote ntiedtke_detrainment_outside.txt: rank {s['rank']} refresh {s['ordinal']} cell {s['iCell']}, "
               f"ktype {s['ktype']}, courant {float(courant):.6f}, nsub {nsub}")
 
 
