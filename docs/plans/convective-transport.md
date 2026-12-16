@@ -785,6 +785,7 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   ```text
   moist faces        Mm(1) = 0, Mm(k+1) = mfu(k);    Nm(1) = 0, Nm(k+1) = -mfd(k)
   moist detrainment  Dum(k) = detru(k);    Ddm(1) = Nm(2), Ddm(k) = detrd(k-1) for k = 2..nz
+                     but Dum(k) = 0 where Mm(k) = Mm(k+1) = 0, and Ddm(k) = 0 where Nm(k) = Nm(k+1) = 0
   the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
                      nclosed counts the layers raised by more than 1e-12 times the column's largest flux
   moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
@@ -809,6 +810,17 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   to 0.7 percent of the column's largest. Where a flux is below the scheme's
   minimum of `1e-10`, the scheme scales the plume water down with it; those
   fluxes are negligible and take the rule as written.
+
+  Exported detrainment in a layer that touches no face with that plume's flux
+  is not part of the final plume, and the adapter drops it. The scheme
+  rescales and fixes up `pmfude_rate` only from `kctop-1` down, and its own
+  tendencies read it only there; above that the array keeps what an earlier
+  pass of `cuascn` left. Task 9's first six-hour run stopped on such a column
+  at the 13th convection call: 2 of 734,781 columns over the 30 calls, both
+  shallow, with 6.15 and 0.447 times the column's largest flux in the second
+  layer above the plume top. Task 7's capture of calls 6, 18 and 30 held
+  none. The scheme clears the downdraft's rate itself where no flux enters a
+  layer from above; the adapter applies the same reading to both plumes.
 - `ok` is false, and the outputs are zero, unless: the seven inputs have one
   size and the outputs match it; `mfu`, `mfd`, `detru`, `detrd` and `qv` are
   finite; `mfu >= 0`, `mfd <= 0`, `detru >= 0`, `detrd >= 0`, `qv >= 0`;
@@ -833,6 +845,9 @@ Nothing in `src/` changes, so the model built here is the stage's base.
     updraft's face takes `fe` of the layer below it and the downdraft's face
     `fe` of the layer above it, with exact expected `Mu`, `Du`, `Nd` and
     `Dd`; a plume water of `1e-300` there is read as plume water;
+  - detrainment in a layer that touches no face with flux (added after Task
+    9's first run), for the updraft two layers above its top face and for the
+    downdraft: every output equals that of the same export without it;
   - each rejection above, with zero outputs;
   - in `test_cu_ntiedtke_export`: the three active columns pass through the
     adapter and `cu_gas_operator` with `nclosed = 0`, and the inactive column
@@ -980,12 +995,20 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   lowest layer of mid-level columns); and the plume-water convention, as the
   number of faces on which the exported water equals the specific humidity of
   the layer above exactly and the number on which it equals that layer's
-  mixing ratio (expected: thousands, and none).
+  mixing ratio (expected: thousands, and none). Added after Task 9's first
+  run: columns with exported detrainment in a layer that touches no face
+  with that plume's flux, by type and plume, with the layer's offset from the
+  plume's top face and the detrainment over the column's largest flux; and a
+  second census, over a capture of all 30 calls.
 - Fixtures, chosen by rule from the accepted columns, with a Courant number
   not within `1e-6` of an integer: the deep column with the largest Courant
   number, the deep column at the median, the deep column with the largest
   downdraft flux at the lowest half level, the shallow median, the mid-level
   column with the largest cloud-base flux, and the largest closure if any.
+  Added during the stage: the shallow column with the largest Courant number
+  (it takes at least five substeps), and, from the capture of all 30 calls,
+  the column with the largest detrainment outside the plume over its largest
+  flux.
   Format: a comment line; `nz nt nsub ktype`; `dt`; `m_d`; the interface
   pressure; `mfu`, `mfd`, `detru`, `detrd`, `qtu`, `qtd`, `qv`; `q0` rows; reference
   rows. Species as in `plume_*.txt`.
