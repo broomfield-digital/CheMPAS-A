@@ -629,7 +629,10 @@ a test in the task that owns the code:
 3. **Plume humidity where there is no plume.** The scheme leaves
    environmental values, or nothing, on faces without flux. A NaN there must
    neither reject the column nor trap in a debug build; a NaN on a face with
-   flux must reject it. Task 3.
+   flux must reject it. Task 3. The scheme also leaves a zero on one face
+   that has flux, in every mid-level column; the adapter takes the
+   environment's dry fraction there (found by Task 7's capture: the rule as
+   amended, and the mid-level fixture).
 4. **Half-transported gases.** PBL gas transport with a convection scheme
    active but convective gas transport off must stop at initialization, as
    must an unqualified pair or interval. Task 5 unit cases and Task 9 model
@@ -785,7 +788,8 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
                      nclosed counts the layers raised by more than 1e-12 times the column's largest flux
   moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
-  dry fractions      fu(k+1) = 1 - qtu(k), fd(k+1) = 1 - qtd(k) on faces with flux, 1 elsewhere;    fe(k) = 1/(1+qv(k))
+  dry fractions      fe(k) = 1/(1+qv(k));    fu = fd = 1 on faces without flux;    on faces with flux:
+                     fu(k+1) = 1 - qtu(k) where qtu(k) > 0, else fe(k);    fd(k+1) = 1 - qtd(k) where qtd(k) > 0, else fe(k+1)
   dry faces          Mu(k) = fu(k)*Mm(k);    Nd(k) = fd(k)*Nm(k)
   detrained air      fuo(k) = fu(k+1) where Mm(k+1) > 0, else fu(k);    fdo(k) = fd(k) where Nm(k) > 0, else fd(k+1)
   dry detrainment    Du(k) = fuo(k)*Dum(k) + max(0, fe(k)*Eum(k) - fuo(k)*Dum(k) - (Mu(k+1) - Mu(k)))
@@ -796,6 +800,15 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   `Eu = max(fe*Eum, Mu(k+1) - Mu(k) + fuo*Dum) >= 0`, and likewise `Ed`. The
   water a plume loses or gains between two faces appears as entrainment or
   detrainment of that size, never as a negative rate.
+
+  A plume water of exactly zero on a face with flux is a value the scheme
+  never set, so that face takes the dry fraction of the layer the air leaves.
+  Task 7's capture found it on the top face of the lowest layer of every
+  mid-level column (33,621 of 33,621): `cuascn` zeroes `pqu(klev)` in columns
+  that are not convective yet and never sets it again. The flux there is up
+  to 0.7 percent of the column's largest. Where a flux is below the scheme's
+  minimum of `1e-10`, the scheme scales the plume water down with it; those
+  fluxes are negligible and take the rule as written.
 - `ok` is false, and the outputs are zero, unless: the seven inputs have one
   size and the outputs match it; `mfu`, `mfd`, `detru`, `detrd` and `qv` are
   finite; `mfu >= 0`, `mfd <= 0`, `detru >= 0`, `detrd >= 0`, `qv >= 0`;
@@ -816,6 +829,10 @@ Nothing in `src/` changes, so the model built here is the stage's base.
     detrainment: it closes and `nclosed = 1`;
   - NaN humidity on a face without flux: accepted, and no trap with
     `-ffpe-trap=invalid`; on a face with flux: rejected;
+  - zero plume water on a face with flux (added after Task 7's capture): the
+    updraft's face takes `fe` of the layer below it and the downdraft's face
+    `fe` of the layer above it, with exact expected `Mu`, `Du`, `Nd` and
+    `Dd`; a plume water of `1e-300` there is read as plume water;
   - each rejection above, with zero outputs;
   - in `test_cu_ntiedtke_export`: the three active columns pass through the
     adapter and `cu_gas_operator` with `nclosed = 0`, and the inactive column
@@ -958,6 +975,12 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   this plan: counts by type and refresh; columns the Python adapter rejects
   (must be 0); `nclosed` by level (expected only for a downdraft at the
   lowest half level); the distribution of the Courant number and of `nsub`.
+  Added after the first census: faces with flux and zero plume water, by
+  type, plume and level (expected only in the updraft, at the top face of the
+  lowest layer of mid-level columns); and the plume-water convention, as the
+  number of faces on which the exported water equals the specific humidity of
+  the layer above exactly and the number on which it equals that layer's
+  mixing ratio (expected: thousands, and none).
 - Fixtures, chosen by rule from the accepted columns, with a Courant number
   not within `1e-6` of an integer: the deep column with the largest Courant
   number, the deep column at the median, the deep column with the largest
