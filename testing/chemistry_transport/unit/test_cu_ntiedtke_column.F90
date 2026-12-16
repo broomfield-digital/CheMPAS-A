@@ -7,8 +7,9 @@
 ! reference's number of substeps; and agree with the reference within 1e-13 of each species' largest initial
 ! value. The frozen thresholds are checked at their fixed values: mass residual per call and over 1000 calls,
 ! the uniform profile, the nonnegativity floor, a zero species exactly zero, and invariance to species order.
-! The shallow column with the largest Courant number must take at least five substeps. No captured column had a
-! closure, so there is no largest_closure fixture.
+! The shallow column with the largest Courant number must take at least five substeps. The mid-level column must
+! have a face with flux and zero plume water, which the adapter gives the environment's dry fraction. No captured
+! column had a closure, so there is no largest_closure fixture.
 program test_cu_ntiedtke_column
 
    use mpas_kind_types, only: RKIND, I8KIND, StrKIND
@@ -41,6 +42,11 @@ program test_cu_ntiedtke_column
       call read_case(trim(dir)//'/ntiedtke_'//trim(cases(ic))//'.txt', ok)
       call check(ok, trim(cases(ic))//': reference fixture is readable and states nclosed')
       if (.not. ok) cycle
+      ! new Tiedtke never sets the updraft's water on the top face of the lowest layer of a mid-level column, a face
+      ! with flux: this column exercises the adapter's environmental dry fraction there
+      if (trim(cases(ic)) == 'midlevel_max_base') &
+         call check(any(mfu > 0.0_RKIND .and. qtu == 0.0_RKIND), &
+                    trim(cases(ic))//': a face with updraft flux has zero plume water')
 
       ! one column, stored as the convection driver stores it, then the refresh's census
       call cu_gas_cache_setup(nz, 1, 1, 1)

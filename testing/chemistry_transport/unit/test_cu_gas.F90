@@ -14,10 +14,12 @@
 !     starts clean.
 !   - cu_gas_ntiedtke_plumes: one column of new Tiedtke's moist exports as the dry (Mu, Du, Nd, Dd), with exact
 !     expected values worked by hand: a dry asymmetric export (the downdraft's detrainment is exported one
-!     layer up); one humidity in both conventions; plume water that changes between faces; the closure of a
-!     downdraft ending at the lowest half level, counted only above roundoff; NaN plume water on faces without
-!     flux, which must never be compared (with gfortran this program stops on an invalid floating-point
-!     operation); every rejection, with zero outputs.
+!     layer up); one humidity in both conventions; plume water that changes between faces; zero plume water on
+!     faces with flux, which takes the environment's dry fraction of the layer the air leaves (below the face for
+!     the updraft, above it for the downdraft), and plume water of 1e-300 there, which is plume water; the
+!     closure of a downdraft ending at the lowest half level, counted only above roundoff; NaN plume water on
+!     faces without flux, which must never be compared (with gfortran this program stops on an invalid
+!     floating-point operation); every rejection, with zero outputs.
 !   - cu_gas_cache_store_ntiedtke_column: the adapter, then the store; the census of a refresh after storing one
 !     column of each type and one closed layer, kept until the next refresh and cleared by finalize; an export
 !     with the updraft's detrainment one layer up, closed by the adapter and then rejected by the store; exports
@@ -61,6 +63,19 @@ program test_cu_gas
    real(RKIND), parameter :: Dd_dry(na) = [0.5_RKIND, 0.75_RKIND, 0.25_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
    real(RKIND), parameter :: Eu_dry(na) = [2.0_RKIND, 1.0_RKIND, 0.5_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
    real(RKIND), parameter :: Ed_dry(na) = [0.0_RKIND, 0.25_RKIND, 0.5_RKIND, 0.75_RKIND, 0.0_RKIND, 0.0_RKIND]
+   ! the expected values of the zero-water export (zero_water_export), worked by hand below
+   real(RKIND), parameter :: Mu_zero(na+1) = [0.0_RKIND, 16.0_RKIND/9, 12.0_RKIND/5, 315.0_RKIND/128, &
+                                              189.0_RKIND/128, 0.0_RKIND, 0.0_RKIND]
+   real(RKIND), parameter :: Du_zero(na) = [0.0_RKIND, 8.0_RKIND/45, 63.0_RKIND/64, 63.0_RKIND/64, 189.0_RKIND/128, &
+                                            0.0_RKIND]
+   real(RKIND), parameter :: Eu_zero(na) = [16.0_RKIND/9, 4.0_RKIND/5, 669.0_RKIND/640, 0.0_RKIND, 0.0_RKIND, &
+                                            0.0_RKIND]
+   real(RKIND), parameter :: Nd_zero(na+1) = [0.0_RKIND, 63.0_RKIND/128, 16.0_RKIND/17, 189.0_RKIND/256, 0.0_RKIND, &
+                                              0.0_RKIND, 0.0_RKIND]
+   real(RKIND), parameter :: Dd_zero(na) = [63.0_RKIND/128, 189.0_RKIND/256, 189.0_RKIND/256 - 8.0_RKIND/17, &
+                                            0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+   real(RKIND), parameter :: Ed_zero(na) = [0.0_RKIND, 63.0_RKIND/128 - 16.0_RKIND/17 + 189.0_RKIND/256, &
+                                            8.0_RKIND/17, 189.0_RKIND/256, 0.0_RKIND, 0.0_RKIND]
    real(RKIND) :: mfu(na), mfd(na), detru(na), detrd(na), qtu(na), qtd(na), qv(na), nan
    real(RKIND) :: Mu1(na+1,1), Du1(na,1), Nd1(na+1,1), Dd1(na,1), Eu1(na,1), Ed1(na,1)
    real(RKIND) :: Mu2(na+1,2), Dd7(na+1,1)
@@ -394,6 +409,49 @@ program test_cu_gas
    call check(ok .and. abs(Eu1(1,1) - 1.6_RKIND) <= 1.0e-15_RKIND, &
               'an updraft moister than the air it entrains: Eu(1) = 8/5, the dry part of its moist entrainment')
 
+   ! ---- zero plume water on a face with flux
+   ! A plume water of exactly zero on a face with flux is a value the scheme never set: the face takes the dry
+   ! fraction fe = 1/(1+qv) of the layer the air leaves, below the face for the updraft, above it for the
+   ! downdraft. The dry hand export's fluxes with qv = 1/8, 1/4, 1/16, 1/32 in layers 1 to 4 (fe = 8/9, 4/5,
+   ! 16/17, 32/33: different on the two sides of every zero face), zero water on the updraft's faces 2 and 3 and
+   ! on the downdraft's face 3, and water 1/64 (dry fraction 63/64) on the plumes' other faces with flux.
+   ! Updraft: fu(2) = fe(1) = 8/9 and fu(3) = fe(2) = 4/5, so Mu(2) = 16/9 and Mu(3) = 12/5. Layer 1 entrains 2
+   ! of moist air at 8/9 and carries all of it on (Du(1) = 0, Eu(1) = 16/9). Through layer 2 the plume moistens
+   ! from 8/9 to 4/5 and its dry air in excess, 16/9 + 4/5 - 12/5 = 8/45, detrains (Du(2) = 8/45, Eu(2) = 4/5).
+   ! Through layer 3 it dries to 63/64: Du(3) = 63/64 and Eu(3) = 315/128 - 12/5 + 63/64 = 669/640. Layers 4 and 5
+   ! detrain at 63/64 and entrain nothing.
+   ! Downdraft: fd(3) = fe(3) = 16/17, so Nd(2:4) = 63/128, 16/17, 189/256. Layer 4 entrains 3/4 at 32/33 but
+   ! carries 189/256 through face 4 (Ed(4) = 189/256, Dd(4) = 0). Through layer 3 the plume moistens from 63/64
+   ! to 16/17: it entrains 1/2 at 16/17 and detrains 1/4 at 16/17 with its dry air in excess (Ed(3) = 8/17,
+   ! Dd(3) = 189/256 - 8/17). Through layer 2 it dries to 63/64 and detrains 3/4 at 63/64 (Dd(2) = 189/256,
+   ! Ed(2) = 63/128 - 16/17 + 189/256); layer 1 takes what reaches face 2, Dd(1) = Nd(2) = 63/128.
+   ! Values that do not depend on fe are exact; the others are compared within 1e-15 of the largest flux, 3.
+   call zero_water_export()
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. all(within(Mu1(:,1), Mu_zero)) .and. &
+              all(Mu1([1,4,5,6,7],1) == Mu_zero([1,4,5,6,7])), &
+              'zero updraft water on faces 2 and 3: Mu(2) = 2*fe(1) and Mu(3) = 3*fe(2), the layer below each face')
+   call check(all(within(Du1(:,1), Du_zero)) .and. all(Du1([1,3,4,5,6],1) == Du_zero([1,3,4,5,6])), &
+              'zero updraft water: Du as the rule gives, Du(2) = 8/45')
+   call check(all(within(Nd1(:,1), Nd_zero)) .and. all(Nd1([1,2,4,5,6,7],1) == Nd_zero([1,2,4,5,6,7])), &
+              'zero downdraft water on face 3: Nd(3) = fe(3), the layer above the face')
+   call check(all(within(Dd1(:,1), Dd_zero)) .and. all(Dd1([1,2,4,5,6],1) == Dd_zero([1,2,4,5,6])), &
+              'zero downdraft water: Dd as the rule gives, Dd(3) = 189/256 - 8/17')
+   call cu_gas_operator(Mu1, Du1, Nd1, Dd1, Eu1, Ed1, ok)
+   call check(ok .and. all(within(Eu1(:,1), Eu_zero)) .and. all(Eu1(4:6,1) == Eu_zero(4:6)), &
+              'zero updraft water: cu_gas_operator accepts it, Eu(1:3) = 16/9, 4/5, 669/640')
+   call check(ok .and. all(within(Ed1(:,1), Ed_zero)) .and. all(Ed1([1,4,5,6],1) == Ed_zero([1,4,5,6])), &
+              'zero downdraft water: cu_gas_operator accepts it, Ed(2:4) = 63/128 - 16/17 + 189/256, 8/17, 189/256')
+   ! A plume water of 1e-300 is plume water: on the updraft's face 3 and the downdraft's face 3 the dry fraction is
+   ! 1 - 1e-300, which rounds to 1, so Mu(3) = 3 and Nd(3) = 1 exactly; face 2 still has zero updraft water.
+   call zero_water_export()
+   qtu(2) = 1.0e-300_RKIND
+   qtd(2) = 1.0e-300_RKIND
+   call adapt()
+   call check(ok .and. nclosed == 0 .and. Mu1(3,1) == 3.0_RKIND .and. Nd1(3,1) == 1.0_RKIND .and. &
+              within(Mu1(2,1), Mu_zero(2)), &
+              'plume water 1e-300 on a face with flux is plume water (dry fraction 1 - 1e-300), not unset')
+
    ! ---- closure of a downdraft that ends at the lowest half level
    ! detrd(1) = 1/4 is below Nm(3) - Nm(2) = 1/2, so it implies moist entrainment -1/4 in layer 2: the scheme's
    ! rule raises the detrainment to 1/2 and counts the layer
@@ -724,6 +782,16 @@ contains
       qv = 0.0_RKIND
    end subroutine hand_export
 
+   ! The dry hand export's fluxes and detrainment with zero plume water on the updraft's faces 2 and 3 (k = 1, 2)
+   ! and on the downdraft's face 3 (k = 2), water 1/64 on the plumes' other faces with flux, and qv 1/8, 1/4,
+   ! 1/16, 1/32 in layers 1 to 4.
+   subroutine zero_water_export()
+      call hand_export()
+      qtu = [0.0_RKIND, 0.0_RKIND, 1.0_RKIND/64, 1.0_RKIND/64, 0.0_RKIND, 0.0_RKIND]
+      qtd = [1.0_RKIND/64, 0.0_RKIND, 1.0_RKIND/64, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND]
+      qv = [1.0_RKIND/8, 1.0_RKIND/4, 1.0_RKIND/16, 1.0_RKIND/32, 0.0_RKIND, 0.0_RKIND]
+   end subroutine zero_water_export
+
    ! outputs that the adapter must overwrite
    subroutine set_outputs()
       Mu1 = 9.0_RKIND
@@ -766,5 +834,12 @@ contains
       near = size(x) == size(y)
       if (near) near = all(abs(x - y) <= 1.0e-15_RKIND*3.0_RKIND/1.02_RKIND)
    end function near
+
+   ! x is y within 1e-15 of the hand export's largest moist flux, 3
+   elemental logical function within(x, y)
+      real(RKIND), intent(in) :: x, y
+
+      within = abs(x - y) <= 1.0e-15_RKIND*3.0_RKIND
+   end function within
 
 end program test_cu_gas

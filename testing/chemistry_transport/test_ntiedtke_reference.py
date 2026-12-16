@@ -37,6 +37,26 @@ EU_DRY = [2.0, 1.0, 0.5, 0.0, 0.0, 0.0]
 ED_DRY = [0.0, 0.25, 0.5, 0.75, 0.0, 0.0]
 
 
+def zero_water_export():
+    """The dry hand export's fluxes and detrainment with zero plume water on the updraft's faces 2 and 3 (k = 1, 2)
+    and on the downdraft's face 3 (k = 2), water 1/64 on the plumes' other faces with flux, and qv 1/8, 1/4, 1/16,
+    1/32 in layers 1 to 4."""
+    e = hand_export()
+    e["qtu"] = [0.0, 0.0, 1 / 64, 1 / 64, 0.0, 0.0]
+    e["qtd"] = [1 / 64, 0.0, 1 / 64, 0.0, 0.0, 0.0]
+    e["qv"] = [1 / 8, 1 / 4, 1 / 16, 1 / 32, 0.0, 0.0]
+    return e
+
+
+# the expected values of the zero-water export, worked by hand in unit/test_cu_gas.F90
+MU_ZERO = [0.0, 16 / 9, 12 / 5, 315 / 128, 189 / 128, 0.0, 0.0]
+DU_ZERO = [0.0, 8 / 45, 63 / 64, 63 / 64, 189 / 128, 0.0]
+EU_ZERO = [16 / 9, 4 / 5, 669 / 640, 0.0, 0.0, 0.0]
+ND_ZERO = [0.0, 63 / 128, 16 / 17, 189 / 256, 0.0, 0.0, 0.0]
+DD_ZERO = [63 / 128, 189 / 256, 189 / 256 - 8 / 17, 0.0, 0.0, 0.0]
+ED_ZERO = [0.0, 63 / 128 - 16 / 17 + 189 / 256, 8 / 17, 189 / 256, 0.0, 0.0]
+
+
 def floats(values):
     return [float(v) for v in values]
 
@@ -95,6 +115,41 @@ def test_updraft_moister_than_the_air_it_entrains():
     assert p.ok and p.nclosed == 0 and float(p.Mu[1]) == 1.5 and abs(float(p.Du[0]) - 0.1) <= 1e-15
     op = nr.entrainment(p.Mu, p.Du, p.Nd, p.Dd)
     assert op.ok and abs(float(op.Eu[0]) - 1.6) <= 1e-15
+
+
+def within(got, expected):
+    """Each value within 1e-15 of the hand export's largest moist flux, 3."""
+    return len(got) == len(expected) and all(abs(float(g) - e) <= 1e-15 * 3.0 for g, e in zip(got, expected))
+
+
+def exact(got, expected, indices):
+    """The values at these 1-based indices equal the expected ones exactly."""
+    return all(float(got[i - 1]) == expected[i - 1] for i in indices)
+
+
+def test_zero_plume_water_on_a_face_with_flux_takes_the_layer_the_air_leaves():
+    # the updraft's faces 2 and 3 take fe of layers 1 and 2, the downdraft's face 3 fe of layer 3; values that
+    # do not depend on fe are exact
+    p = adapt(zero_water_export())
+    assert p.ok and p.nclosed == 0
+    assert within(p.Mu, MU_ZERO) and exact(p.Mu, MU_ZERO, [1, 4, 5, 6, 7])
+    assert within(p.Du, DU_ZERO) and exact(p.Du, DU_ZERO, [1, 3, 4, 5, 6])
+    assert within(p.Nd, ND_ZERO) and exact(p.Nd, ND_ZERO, [1, 2, 4, 5, 6, 7])
+    assert within(p.Dd, DD_ZERO) and exact(p.Dd, DD_ZERO, [1, 2, 4, 5, 6])
+    op = nr.entrainment(p.Mu, p.Du, p.Nd, p.Dd)
+    assert op.ok and within(op.Eu, EU_ZERO) and exact(op.Eu, EU_ZERO, [4, 5, 6])
+    assert within(op.Ed, ED_ZERO) and exact(op.Ed, ED_ZERO, [1, 4, 5, 6])
+
+
+def test_plume_water_of_1e_300_is_plume_water():
+    # on the updraft's face 3 and the downdraft's face 3 the dry fraction is 1 - 1e-300, which rounds to 1; face 2
+    # still has zero updraft water
+    e = zero_water_export()
+    e["qtu"][1] = 1e-300
+    e["qtd"][1] = 1e-300
+    p = adapt(e)
+    assert p.ok and p.nclosed == 0 and float(p.Mu[2]) == 3.0 and float(p.Nd[2]) == 1.0
+    assert within(p.Mu[1:2], MU_ZERO[1:2])
 
 
 def test_downdraft_ending_at_the_lowest_half_level_closes():

@@ -14,6 +14,9 @@
 !       downdraft, layer jk: N(jk+1) - N(jk) + D, N = -pmfd, N(klev+1) = 0, D = pmfd_detr(jk+1) for jk < klev
 !                            and N(klev) in the lowest layer.
 !   - Plume total water lies in [0, 0.05] on faces with flux: pqu+plu where pmfu > 0, pqd where pmfd < 0.
+!   - The scheme never sets the updraft's water at jk = klev in a column that is not convective when cuascn starts,
+!     so the mid-level column exports pqu+plu = 0 there under pmfu > 0, and the deep and shallow columns, convective
+!     from the lowest level, export it positive.
 !   - The wrapper's arrays at MPAS layer k are the direct exports at jk = kte+kts-k (bitwise), qtu_gas is
 !     pqu+plu and qtd_gas is pqd, and level kme is not written.
 !   - cu_gas_ntiedtke_plumes turns each active column's exports, with the column's vapor mixing ratio, into a
@@ -129,6 +132,17 @@ program test_cu_ntiedtke_export
    end do
    call check(any(pmfd(1,:) < 0.0_RKIND) .and. all(pmfd(2,:) == 0.0_RKIND), &
               'the downdraft flux is nonzero in the deep column and zero in the shallow one')
+   ! the adapter gives a face with flux and zero plume water the environment's dry fraction: this is where the
+   ! scheme leaves one
+   do i = 1, ncol
+      if (expected_type(i) == 0) cycle
+      write(*,'(a,a,2es12.4)') trim(column_name(i)), ': pmfu, pqu+plu at jk = klev =', pmfu(i,nz), &
+         pqu(i,nz) + plu(i,nz)
+   end do
+   call check(pmfu(4,nz) > 0.0_RKIND .and. pqu(4,nz) + plu(4,nz) == 0.0_RKIND, &
+              'mid-level column: pqu+plu = 0 with pmfu > 0 at jk = klev')
+   call check(all(pmfu(1:2,nz) > 0.0_RKIND) .and. all(pqu(1:2,nz) + plu(1:2,nz) > 0.0_RKIND), &
+              'deep and shallow columns: pqu+plu > 0 with pmfu > 0 at jk = klev')
 
    ! wrapper index k = kts..kte holds the scheme's jk = kte+kts-k (kts = 1, kte = nz)
    call check(all(ktype_gas(:,1) == kctype), 'ktype_gas is the scheme''s kctype')
@@ -190,21 +204,23 @@ contains
 
    ! Printed only: in column i, the largest max term of the dry detrainment, Du1 - fuo*Dum and Dd1 - fdo*Ddm, with
    ! the moist detrainment Dum, Ddm after the scheme's closure and the dry fraction fuo, fdo of the plume face
-   ! that the detrained air leaves through.
+   ! that the detrained air leaves through (on a face with flux and zero plume water, the environment's dry
+   ! fraction of the layer the air leaves).
    real(RKIND) function reconciliation(i)
       integer, intent(in) :: i
-      real(RKIND) :: mm(nz+1), nn(nz+1), fu(nz+1), fd(nz+1), dum, ddm, fuo, fdo
+      real(RKIND) :: mm(nz+1), nn(nz+1), fu(nz+1), fd(nz+1), fe(nz), dum, ddm, fuo, fdo
       integer :: k
 
       mm = 0.0_RKIND
       nn = 0.0_RKIND
       fu = 1.0_RKIND
       fd = 1.0_RKIND
+      fe = 1.0_RKIND/(1.0_RKIND + set%qv(i,1:nz,1))
       do k = 1, nz
          mm(k+1) = mfu_gas(i,k,1)
          nn(k+1) = -mfd_gas(i,k,1)
-         if (mm(k+1) > 0.0_RKIND) fu(k+1) = 1.0_RKIND - qtu_gas(i,k,1)
-         if (nn(k+1) > 0.0_RKIND) fd(k+1) = 1.0_RKIND - qtd_gas(i,k,1)
+         if (mm(k+1) > 0.0_RKIND) fu(k+1) = merge(1.0_RKIND - qtu_gas(i,k,1), fe(k), qtu_gas(i,k,1) > 0.0_RKIND)
+         if (nn(k+1) > 0.0_RKIND) fd(k+1) = merge(1.0_RKIND - qtd_gas(i,k,1), fe(k+1), qtd_gas(i,k,1) > 0.0_RKIND)
       end do
       reconciliation = 0.0_RKIND
       do k = 1, nz

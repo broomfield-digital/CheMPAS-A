@@ -20,13 +20,19 @@ Three parts, each written from its rule and not from the Fortran:
        the scheme's rule  Dum(k) = max(Dum(k), Mm(k) - Mm(k+1));    Ddm(k) = max(Ddm(k), Nm(k+1) - Nm(k))
                           a closure is a raise by more than 1e-12*max(max(Mm), max(Nm)), counted per plume
        moist entrainment  Eum(k) = Mm(k+1) - Mm(k) + Dum(k);    Edm(k) = Nm(k) - Nm(k+1) + Ddm(k)
-       dry fractions      fu(k+1) = 1 - qtu(k), fd(k+1) = 1 - qtd(k) on faces with flux, 1 elsewhere;
-                          fe(k) = 1/(1+qv(k))
+       dry fractions      fe(k) = 1/(1+qv(k));    fu = fd = 1 on faces without flux;    on faces with flux:
+                          fu(k+1) = 1 - qtu(k) where qtu(k) > 0, else fe(k);
+                          fd(k+1) = 1 - qtd(k) where qtd(k) > 0, else fe(k+1)
        dry faces          Mu(k) = fu(k)*Mm(k);    Nd(k) = fd(k)*Nm(k)
        detrained air      fuo(k) = fu(k+1) where Mm(k+1) > 0, else fu(k);
                           fdo(k) = fd(k) where Nm(k) > 0, else fd(k+1)
        dry detrainment    Du(k) = fuo(k)*Dum(k) + max(0, fe(k)*Eum(k) - fuo(k)*Dum(k) - (Mu(k+1) - Mu(k)))
                           Dd(k) = fdo(k)*Ddm(k) + max(0, fe(k)*Edm(k) - fdo(k)*Ddm(k) - (Nd(k) - Nd(k+1)))
+
+   A plume water of exactly zero on a face with flux is a value the scheme never set (new Tiedtke leaves it on
+   the top face of the lowest layer of every mid-level column), so that face takes the dry fraction of the layer
+   the air leaves: the layer below the face for the updraft, the layer above it for the downdraft (mfd(nz) = 0,
+   so that layer exists).
 
    The export is rejected, with zero outputs, unless the seven arrays have one size; mfu, mfd, du, dd and qv
    are finite; mfu >= 0, mfd <= 0, du >= 0, dd >= 0, qv >= 0; mfu(nz) = mfd(nz) = dd(nz) = 0; and qtu (qtd) is
@@ -229,9 +235,13 @@ def adapt(mfu, mfd, du, dd, qtu, qtd, qv):
                 Ddm[k] = need
         Eum = [Mm[k + 1] - Mm[k] + Dum[k] for k in range(nz)]
         Edm = [Nm[k] - Nm[k + 1] + Ddm[k] for k in range(nz)]
-        fu = [ONE] + [ONE - dec(qtu[k]) if up[k] else ONE for k in range(nz)]
-        fd = [ONE] + [ONE - dec(qtd[k]) if down[k] else ONE for k in range(nz)]
         fe = [ONE / (ONE + dec(v)) for v in qv]
+        fu, fd = [ONE] * (nz + 1), [ONE] * (nz + 1)
+        for k in range(nz):              # export index k + 1 is face k + 2, the top face of layer k + 1
+            if up[k]:
+                fu[k + 1] = ONE - dec(qtu[k]) if qtu[k] > 0 else fe[k]
+            if down[k]:
+                fd[k + 1] = ONE - dec(qtd[k]) if qtd[k] > 0 else fe[k + 1]
         Mu = [fu[f] * Mm[f] for f in range(nz + 1)]
         Nd = [fd[f] * Nm[f] for f in range(nz + 1)]
         Du, Dd = [], []
