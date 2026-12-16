@@ -368,6 +368,28 @@ Requirements kept from the original plan:
       7 (`test_*.py`) plus the checker's own (66 scenarios).
 
     The other models are listed under [Models](#models).
+  - Carried into C4 from the C3 reviews, none of it blocking:
+    - have the convection driver check the scheme's `errflg` after the call.
+      It never does, for any scheme. Since `25bee266` the new Tiedtke wrapper
+      returns before the scheme runs when only some of its seven plume
+      exports are present, so that error would skip convection silently. It
+      cannot occur today: the driver allocates all seven together;
+    - give the global cell ID in the stop message for a rejected column (the
+      convection driver has only the rank-local index at hand);
+    - split `measure_cu_ntiedtke.py`, `columns/ntiedtke_reference.py` and
+      `check_cu_ntiedtke.py` when C4 extends them, and give the census's
+      side and distance logic and the measurement mode a committed test;
+    - share one OpenMP reason string between `mpas_atmphys_cu_gas.F` and
+      `mpas_atmphys_pbl_gas.F`, one `inert.yaml` rewrite among the three
+      harness scripts, and the helpers that `check_cu_ntiedtke.py` nearly
+      duplicates from `check_pbl_ysu.py`;
+    - small test and harness items: the humid hand case's absolute
+      tolerance in `test_cu_gas.F90`; the export test's check that is empty
+      in the lowest layer; two duplicated plume-count cases; the fixture
+      regeneration test's failure message, which shows only the first 60
+      characters of a differing row; `json.dumps(default=int)` in the
+      measurement mode; the full `Column` built per record in the maker's
+      scan; expected messages printed by two negative-path self-tests.
 - [ ] C4: Grell-Freitas deep and shallow, with MYNN EDMF
   ([Scheme stages](#scheme-stages)).
 - [ ] C5: native cadence check, convection intervals, chemistry intervals,
@@ -1219,8 +1241,10 @@ final review's fixes. Each run's numbers come from its own `summary.md`.
 
 - Command, from `0e63e994`, in the toolchain's environment:
   `testing/chemistry_transport/check_cu_ntiedtke.sh ~/Data/CheMPAS-A/c3-dev/global120 ~/Data/CheMPAS-A/c3-dev/qual-0e63e994 ~/Data/CheMPAS-A/c3-dev/model-qual2/build/atmosphere_model ~/Data/CheMPAS-A/c3-dev/runs/base-off`.
-- Model: `model-qual2`, SHA-256 `1318bc84...`, built from `dce5d967`. No
-  file under `src/` or the `Makefile` changed since then.
+- Model: `model-qual2`, SHA-256 `1318bc84...`, built from `dce5d967`. At
+  `0e63e994`, where the run was made, no file under `src/` and not the
+  `Makefile` had changed since that build. The review's fixes changed `src/`
+  afterwards (`25bee266`); the later run uses a model built after them.
 - Run root: `~/Data/CheMPAS-A/c3-dev/qual-0e63e994`, with `summary.json`,
   `summary.md`, `provenance/` and `checks/`.
 - Result: PASS for every case, 186 checks, exit status 0. The run took 13
