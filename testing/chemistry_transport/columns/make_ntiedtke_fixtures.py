@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Reference fixtures for new Tiedtke's plumes as a dry gas operator, from columns a model run captured.
+
+Every captured column (ntiedtke_reference.py reads the capture) goes through the independent Python adapter
+and the entrainment by continuity. From the accepted columns whose Courant number is not within 1e-6 of an
+integer, the fixtures are chosen by rule (ties broken by rank, refresh and cell; a median is the column at
+index (n-1)//2 when sorted by Courant number):
+
+    deep_max_courant      the deep column with the largest Courant number
+    deep_median           the deep column at the median Courant number
+    deep_max_downdraft    the deep column with the largest downdraft flux at the lowest half level, -mfd(1)
+    shallow_median        the shallow column at the median Courant number
+    midlevel_max_base     the mid-level column with the largest cloud-base flux (ntiedtke_reference.cloud_base)
+    largest_closure       the column with the largest closure of the scheme's rule, if any
+    shallow_max_courant   the shallow column with the largest Courant number (it must take at least five
+                          substeps: the largest Courant numbers of the 120-km case are in shallow columns)
+
+For each, the reference is the five species of the plume fixtures after one step dt under the column's dry
+plumes, in the 50-digit decimal layer-budget form (ntiedtke_reference.kernel), rounded once to double.
+
+Usage: make_ntiedtke_fixtures.py CAPTURE_DIR [OUTDIR] [--dt 720]   (OUTDIR default: this directory)
+Each fixture is written to ntiedtke_<name>.txt:
+    # comment (the rule, the captured column, ktype, courant, nsub and "nclosed N", the closures the adapter
+      made, which unit/test_cu_ntiedtke_column.F90 reads)
+    nz nt nsub ktype
+    dt
+    m_d(1:nz)       the dry layer mass of the physics state at the convection call, rho_p/(1+qv_p)*dz_p
+    p(1:nz+1)       the interface pressure the scheme received, from the ground
+    mfu, mfd, detru, detrd, qtu, qtd, qv   (one line of nz values each, as captured)
+    q0 rows (nt lines of nz values)
+    reference rows (nt lines)
+Running it twice on the same capture gives byte-identical files.
+"""
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ntiedtke_reference as nr  # noqa: E402
+
+TYPES = {1: "deep", 2: "shallow", 3: "mid-level"}
+
+
+def key(s):
+    return (s["rank"], s["ordinal"], s["iCell"])
+
+
+def largest(rows, value):
+    return max(rows, key=lambda s: (value(s),) + key(s)) if rows else None
+
+
+def median(rows):
+    if not rows:
+        return None
+    rows = sorted(rows, key=lambda s: (s["courant"],) + key(s))
+    return rows[(len(rows) - 1) // 2]
+
+
+def largest_closure(s):
+    return max([r for _, r in s["closed_up"] + s["closed_down"]], default=0.0)
+
+
+def choose(summaries):
+    """[(name, rule, summary)] of the fixture rules that find a column."""
+    eligible = [s for s in summaries if s["continuity_ok"] and not s["near_integer"]]
+    deep = [s for s in eligible if s["ktype"] == 1]
+    shallow = [s for s in eligible if s["ktype"] == 2]
+    midlevel = [s for s in eligible if s["ktype"] == 3]
+    closed = [s for s in eligible if s["closed_up"] or s["closed_down"]]
+    rules = [
+        ("deep_max_courant", "the deep column with the largest Courant number",
+         largest(deep, lambda s: s["courant"])),
+        ("deep_median", "the deep column at the median Courant number", median(deep)),
+        ("deep_max_downdraft", "the deep column with the largest downdraft flux at the lowest half level",
+         largest(deep, lambda s: s["mfd_lowest"])),
+        ("shallow_median", "the shallow column at the median Courant number", median(shallow)),
+        ("midlevel_max_base", "the mid-level column with the largest cloud-base flux",
+         largest(midlevel, lambda s: s["cloud_base_flux"])),
+        ("largest_closure", "the column with the largest closure", largest(closed, largest_closure)),
+        ("shallow_max_courant", "the shallow column with the largest Courant number",
+         largest(shallow, lambda s: s["courant"])),
+    ]
+    return [(name, rule, s) for name, rule, s in rules if s is not None]
+
+
+def rows(a):
+    return [" ".join(f"{v:.17e}" for v in r) for r in np.atleast_2d(a)]
+
+
+def fixture(name, rule, s, column):
+    analysis = nr.analyze(column)
+    q0 = nr.species(column.nz)
+    nsub, ref, courant = nr.reference(analysis, q0)
+    assert nsub == s["nsub"] and float(courant) == s["courant"], name
+    closures = "; ".join(f"{plume} layer {k} raised {float(r):.3e}" for plume, found in
+                         (("updraft", analysis.plumes.closed_up), ("downdraft", analysis.plumes.closed_down))
+                         for k, r in found) or "none"
+    comment = (f"# new Tiedtke fixture '{name}': {rule} (capture rank {column.rank} refresh {column.ordinal} "
+               f"t = {column.time:g} s local cell {column.iCell}); ktype {column.ktype} "
+               f"({TYPES.get(column.ktype, '?')}), courant {float(courant):.6f}, nsub {nsub}, "
+               f"nclosed {analysis.plumes.nclosed} (closures: {closures}); m_d = rho_p/(1+qv_p)*dz_p, the dry "
+               f"layer mass of the physics state at the convection call; reference: Python adapter and 50-digit "
+               f"decimal layer-budget kernel")
+    lines = [comment, f"{column.nz} {q0.shape[0]} {nsub} {column.ktype}", f"{column.dt:.17e}"]
+    lines += rows(column.m_d) + rows(column.p)
+    lines += [r for a in (column.mfu, column.mfd, column.detru, column.detrd, column.qtu, column.qtd, column.qv)
+              for r in rows(a)]
+    lines += rows(q0) + rows(ref)
+    return "\n".join(lines) + "\n", nsub, courant
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("capture_dir")
+    parser.add_argument("outdir", nargs="?", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--dt", type=float, default=720.0, help="model time step [s] (default 720)")
+    args = parser.parse_args(argv)
+
+    summaries = [nr.summary(c) for c in nr.iter_capture(args.capture_dir, args.dt)]
+    chosen = choose(summaries)
+    wanted = {key(s) for _, _, s in chosen}
+    columns = {(c.rank, c.ordinal, c.iCell): c for c in nr.iter_capture(args.capture_dir, args.dt)
+               if (c.rank, c.ordinal, c.iCell) in wanted}
+    if not any(name == "largest_closure" for name, _, _ in chosen):
+        print("no accepted column has a closure: no largest_closure fixture")
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    for name, rule, s in chosen:
+        text, nsub, courant = fixture(name, rule, s, columns[key(s)])
+        if name == "shallow_max_courant":
+            assert nsub >= 5, f"the shallow column with the largest Courant number takes {nsub} < 5 substeps"
+        (args.outdir / f"ntiedtke_{name}.txt").write_text(text)
+        print(f"wrote ntiedtke_{name}.txt: rank {s['rank']} refresh {s['ordinal']} cell {s['iCell']}, "
+              f"ktype {s['ktype']}, courant {float(courant):.6f}, nsub {nsub}")
+
+
+if __name__ == "__main__":
+    main()

@@ -40,6 +40,7 @@ restart_timestamp
 !CMakeLists.txt
 !testing/chemistry_transport/columns/diffusion_*.txt
 !testing/chemistry_transport/columns/plume_*.txt
+!testing/chemistry_transport/columns/ntiedtke_*.txt
 
 # Directories with individual .gitignore files are:
 # src/external (Externals might have a different compilation method)
