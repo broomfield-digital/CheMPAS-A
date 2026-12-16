@@ -72,13 +72,15 @@ Three parts, each written from its rule and not from the Fortran:
                  dp/g = (p(k) - p(k+1))/g); the gases are passed as they are in both;
      fractions   the adapter's dry fractions (part 2), in dry coordinates;
    and what else cuctracer does: gate (it transports only ktype 1 and 2 with kcbot - kctop >= 1), masks (fluxes
-   only from half level kctop-1, kdtop-1 for the downdraft, down, and no tendency above half level kctop-1 or in
-   the top layer), lowest (where the lowest layer would go negative within dt, the downdraft gas on its top face
-   is reset so that it ends at exactly zero), least_flux (no plume concentration divides by less than new
-   Tiedtke's least flux, 1e-10). cuctracer (CUCTRACER) is: entering, a = 0.1, layer above, moist, and all four;
-   it also scales every flux when the updraft flux on a half level exceeds 0.8 of the layer above's moist mass
-   per step (moist_courant), which a step chosen by cross_check_step avoids. Its indices come from the fluxes
-   (scheme_indices). Half level jk, counted from the top, is face nz + 2 - jk.
+   only from half level kctop-1, kdtop-1 for the downdraft, down; on those two half levels the plume gas is
+   never rebuilt and stays that of the layer above, so a plume carries no gas there net of its compensation
+   with the layer above; the downdraft starts on half level kdtop whatever flows into it; no tendency above
+   half level kctop-1 or in the top layer), lowest (where the lowest layer would go negative within dt, the
+   downdraft gas on its top face is reset so that it ends at exactly zero), least_flux (no plume concentration
+   divides by less than new Tiedtke's least flux, 1e-10). cuctracer (CUCTRACER) is: entering, a = 0.1, layer
+   above, moist, and all four; it also scales every flux when the updraft flux on a half level exceeds 0.8 of the
+   layer above's moist mass per step (moist_courant), which a step chosen by cross_check_step avoids. Its indices
+   come from the fluxes (scheme_indices). Half level jk, counted from the top, is face nz + 2 - jk.
 
 Also: the five species of the plume fixtures on nz layers, and the cloud-base face of a captured updraft.
 """
@@ -643,8 +645,9 @@ def one_step(fl, q, v, dt=None, ix=None):
     if v.masks:
         if np.any(ix.kctop < 4) or np.any(ix.lddraf & (ix.kdtop < 3)):
             raise ValueError("cuctracer reads values it never sets when kctop < 4 or kdtop < 3")
-        M[face > (nz + 2 - ix.kctop)[:, None]] = 0.0          # half level jk is face nz + 1 - jk
-        N[(face > (nz + 2 - ix.kdtop)[:, None]) | ~ix.lddraf[:, None]] = 0.0
+        up_top, down_top = nz + 2 - ix.kctop, nz + 2 - ix.kdtop     # the faces of half levels kctop-1, kdtop-1
+        M[face > up_top[:, None]] = 0.0
+        N[(face > down_top[:, None]) | ~ix.lddraf[:, None]] = 0.0
 
     cu = np.zeros((nc, nt, nz + 1))                            # updraft gas crossing face f
     for k in range(nz):
@@ -654,6 +657,8 @@ def one_step(fl, q, v, dt=None, ix=None):
         else:
             c = _divide(inflow * cu[:, :, k] + E * q[:, :, k] - fl.Du[:, k, None] * cu[:, :, k], out, v.least_flux)
         cu[:, :, k + 1] = np.where(out > 0, np.where(inflow > 0, c, q[:, :, k]), 0.0)
+        if v.masks and k + 1 < nz:                             # half level kctop-1 keeps the layer above's gas
+            cu[:, :, k + 1] = np.where((up_top == k + 1)[:, None], q[:, :, k + 1], cu[:, :, k + 1])
     cd = np.zeros((nc, nt, nz + 1))                            # downdraft gas crossing face f
     for k in range(nz - 1, 0, -1):
         inflow, out, E = N[:, k + 1, None], N[:, k, None], fl.Ed[:, k, None]
@@ -665,6 +670,10 @@ def one_step(fl, q, v, dt=None, ix=None):
         updraft = np.where(M[:, k, None] > 0, cu[:, :, k], q[:, :, k])
         start = v.start * updraft + (1.0 - v.start) * q[:, :, k]
         cd[:, :, k] = np.where(out > 0, np.where(inflow > 0, c, start), 0.0)
+        if v.masks:                     # the downdraft starts on half level kdtop, whatever flows into it, and
+            draft = ix.lddraf[:, None]  # half level kdtop-1 keeps the layer above's gas
+            cd[:, :, k] = np.where(draft & (down_top - 1 == k)[:, None], start, cd[:, :, k])
+            cd[:, :, k] = np.where(draft & (down_top == k)[:, None], q[:, :, k], cd[:, :, k])
 
     Mi, Ni = M[:, None, 1:nz], N[:, None, 1:nz]
     if v.compensate == "upwind":

@@ -480,28 +480,66 @@ def indices(ktype, kcbot, kctop, kdtop, lddraf=False):
                       kdtop=np.array([kdtop]), lddraf=np.array([lddraf]))
 
 
+# eight layers of mass 1 (hand) or dp/g with dp = 100 Pa (the same plumes as exports, for the Fortran test);
+# half level jk, counted from the top, is face 10 - jk. An updraft rooted in layer 1 with flux 1 on faces 2 to 5,
+# detraining in layer 5: its highest half level with flux is 5. A downdraft with flux 1/2 on faces 2 to 4,
+# entering in layer 4 and leaving in layer 1: its highest half level with flux is 6.
+MASKED_Q = np.array([[4.0, 3.0, 2.0, 1.0, 0.5, 0.25, 0.0, 0.0]])
+MASKED = dict(M=[0, 1, 1, 1, 1, 0, 0, 0, 0], Du=[0, 0, 0, 0, 1, 0, 0, 0], N=[0, 0.5, 0.5, 0.5, 0, 0, 0, 0, 0],
+              Dd=[0.5, 0, 0, 0, 0, 0, 0, 0])
+MASKED_EXPORT = dict(mfu=[1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], mfd=[-0.5, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     du=[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dd=[0.0] * 8, qtu=[0.0] * 8, qtd=[0.0] * 8,
+                     qv=[0.0] * 8)
+MASKED_P = 1800.0 - 100.0 * np.arange(9)
+# cuctracer's tendencies times the layer mass, worked from its Fortran below, with its indices from the fluxes
+# (kcbot 8, kctop 5, kdtop 6) and with the cloud and downdraft tops one half level lower (kctop 6, kdtop 7)
+MASKED_DERIVED = [-1.85, -0.5, -0.5, -0.65, 3.5, 0.0, 0.0, 0.0]
+MASKED_LOWER = [-1.4, -0.5, -1.1, 3.0, 0.0, 0.0, 0.0, 0.0]
+
+
 def test_one_step_masks_and_gate_as_cuctracer():
-    # eight layers; an updraft with flux 1 on faces 2 to 5 detrains in layer 5, so the highest face with flux is
-    # half level kctop = 5 (top-down). With that kctop the masks change nothing; with kctop = 6 (half level 5 is
-    # kctop - 1, the last one cuctracer keeps) layer 5 is outside them and gets no tendency
-    q = np.array([[4.0, 3.0, 2.0, 1.0, 0.5, 0.25, 0.0, 0.0]])
-    fl = hand_fluxes(M=[0, 1, 1, 1, 1, 0, 0, 0, 0], Du=[0, 0, 0, 0, 1, 0, 0, 0])
-    base = nr.one_step(fl, q, nr.PRODUCTION)
-    masked = nr.Variant(masks=True)
-    assert close(nr.one_step(fl, q, masked, ix=indices(1, 7, 5, 9)), base, 0.0)
-    R = nr.one_step(fl, q, masked, ix=indices(1, 7, 6, 9))
-    assert R[0, 0, 4] == 0.0 and base[0, 0, 4] != 0.0 and close(np.delete(R, 4, 2), np.delete(base, 4, 2), 0.0)
+    # cuctracer (entering, start 0.1, layer above, layer mass 1, dt = 0.01: the lowest layer stays positive).
+    # With the indices from the fluxes, the updraft carries 4 up from layer 1 to face 5, and the downdraft starts
+    # on face 4 (half level kdtop = 6) as 0.1*4 + 0.9*1 = 1.3, kept to face 2: F2 = 4 - 0.65 - 1/2*3 = 1.85,
+    # F3 = 4 - 0.65 - 1/2*2 = 2.35, F4 = 4 - 0.65 - 1/2*1 = 2.85, F5 = 4 - 0.5 = 3.5; the masks change nothing.
+    fl = hand_fluxes(**MASKED)
+    dt = np.array([0.01])
+    unmasked = nr.Variant(detrain="entering", start=0.1, compensate="above", lowest=True, least_flux=True)
+    assert close(nr.one_step(fl, MASKED_Q, unmasked, dt=dt), [[MASKED_DERIVED]])
+    R = nr.one_step(fl, MASKED_Q, nr.CUCTRACER, dt=dt, ix=indices(1, 8, 5, 6, True))
+    assert close(R, [[MASKED_DERIVED]])
+    # One half level lower, flux lies on half levels kctop - 1 (face 5) and kdtop - 1 (face 4). cuctracer keeps
+    # its fluxes there but never rebuilds the plume gas on them: zcu(kctop-1) and zcd(kdtop-1) keep their initial
+    # values, the gas of the layer above (0.5 and 1), so neither plume carries gas across them net of its
+    # compensation. The downdraft starts on half level kdtop (face 3) whatever flows into it, as
+    # 0.1*4 + 0.9*2 = 2.2, kept to face 2: F2 = 4 - 1.1 - 1/2*3 = 1.4, F3 = 4 - 1.1 - 1/2*2 = 1.9,
+    # F4 = 4 - 1/2*1 - 1/2*1 = 3, F5 = 0.5 - 0.5 = 0; layer 5, outside the masks, gets no tendency, and the
+    # column conserves mass
+    R = nr.one_step(fl, MASKED_Q, nr.CUCTRACER, dt=dt, ix=indices(1, 8, 6, 7, True))
+    assert close(R, [[MASKED_LOWER]]) and abs(np.sum(R)) <= 1e-15
+    # the same plumes as new Tiedtke's exports in its moist coordinates give these over the layer mass dp/g, the
+    # tendencies the Fortran cross-check expects of cuctracer
+    c = hand_column(MASKED_EXPORT, MASKED_P, (MASKED_P[:-1] - MASKED_P[1:]) / nr.GRAVITY)
+    moist = nr.column_fluxes(c, coordinates="moist")
+    for name in ("M", "Eu", "Du", "N", "Ed", "Dd"):
+        assert np.array_equal(getattr(moist, name), getattr(fl, name)), name
+    for ix, expected in (((8, 5, 6), MASKED_DERIVED), ((8, 6, 7), MASKED_LOWER)):
+        R = nr.one_step(moist, MASKED_Q, nr.CUCTRACER, dt=np.ones(1), ix=indices(1, *ix, True))
+        assert close(R, [[np.array(expected) * nr.GRAVITY / 100.0]]), ix
+    assert nr.scheme_indices(c.mfu, c.mfd, c.p, 1).kctop[0] == 5
     # cuctracer reads values it never set where the cloud top is at half level 3 or above: not reproduced
     try:
-        nr.one_step(fl, q, masked, ix=indices(1, 7, 3, 9))
+        nr.one_step(fl, MASKED_Q, nr.CUCTRACER, dt=dt, ix=indices(1, 8, 3, 6, True))
     except ValueError:
         pass
     else:
         raise AssertionError("kctop = 3 is not rejected")
+    # the gate: only ktype 1 and 2 with kcbot - kctop >= 1
     gate = nr.Variant(gate=True)
-    assert close(nr.one_step(fl, q, gate, ix=indices(1, 7, 5, 9)), base, 0.0)
+    base = nr.one_step(fl, MASKED_Q, nr.PRODUCTION)
+    assert close(nr.one_step(fl, MASKED_Q, gate, ix=indices(1, 7, 5, 6, True)), base, 0.0)
     for ktype, kcbot in ((3, 7), (1, 5), (2, 4)):
-        assert np.all(nr.one_step(fl, q, gate, ix=indices(ktype, kcbot, 5, 9)) == 0.0), (ktype, kcbot)
+        assert np.all(nr.one_step(fl, MASKED_Q, gate, ix=indices(ktype, kcbot, 5, 6, True)) == 0.0), (ktype, kcbot)
 
 
 def test_one_step_variants_conserve_and_keep_a_uniform_gas():

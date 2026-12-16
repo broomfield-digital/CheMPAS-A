@@ -9,6 +9,10 @@
 ! every face g below it within 1e-12 relative. On the synthetic columns of ntiedtke_column.F90 the derivation must
 ! give the scheme's own kcbot, kctop, kdtop and lddraf.
 !
+! The derived indices put no flux on half levels kctop-1 and kdtop-1, the last ones cuctracer's masks keep. A hand
+! column with indices set one half level lower puts flux there: cu_ntiedtke_ctrans_run must give the tendencies
+! worked by hand from the routine within 1e-12 of the largest, and conserve mass on dp/g.
+!
 ! Each fixture carries, after the column and its reference, a step dt_x at which our Courant number is at most
 ! 0.5 (one substep) and cuctracer's moist one, the updraft flux on a half level over the mass of the layer above
 ! per step, is at most 0.8 (it does not scale the fluxes); the derived indices; the production operator's
@@ -59,13 +63,13 @@ program test_cu_ctracer_reference
    real(RKIND), allocatable :: m_d(:), p(:), mfu(:), mfd(:), detru(:), detrd(:), qtu(:), qtd(:), qv(:)
    real(RKIND), allocatable :: q0(:,:), qref(:,:), r_py(:,:), r_var(:,:), q(:,:), r_prod(:,:), r_ctr(:,:)
    real(RKIND), allocatable :: Mu(:,:), Du(:,:), Nd(:,:), Dd(:,:), Eu(:,:), Ed(:,:), m_moist(:)
-   real(RKIND), allocatable :: chem(:,:,:), ptenc(:,:,:), paph(:,:), ghti(:,:), mf_up(:,:), mf_down(:,:), &
-                               detr_up(:,:), detr_down(:,:), fscav(:)
+   ! the hand column with flux on the masked half levels
+   real(RKIND) :: h_mfu(8), h_mfd(8), h_du(8), h_dd(8), h_p(9), h_q(1,8), h_r(1,8), h_expect(8,2)
+   integer :: h_ix(3,2), j
    real(RKIND) :: dt, dt_x, courant, courant_moist, worst_prod, worst_ctr, worst_var, worst_mass, l1(5), den
    integer :: ic, i, k, n, nz, nt, nsub_ref, nsub, nclosed, ktype, status, errflg, ix_ref(4), d_kcbot, d_kctop, &
               d_kdtop
    logical :: ok, ok_plumes, ok_op, d_lddraf, midlevel
-   character(len=256) :: errmsg
 
    ! the derivation of the indices on the synthetic columns, against the scheme's own
    call make_columns(set)
@@ -84,6 +88,47 @@ program test_cu_ctracer_reference
    end do
    call check(count(kctype /= 0) == 3 .and. count(lddraf) >= 1, &
               'the synthetic columns cover three active types and a downdraft')
+
+   ! Flux on the half levels the masks keep last. Eight layers of dp = 100 Pa; an updraft rooted in layer 1 with
+   ! flux 1 on faces 2 to 5 (export indices 1 to 4), detraining in layer 5; a downdraft with flux 1/2 on faces 2
+   ! to 4, entering in layer 4 and leaving in layer 1 (the self-test's hand column of ntiedtke_reference). The
+   ! fluxes give kcbot 8, kctop 5, kdtop 6. With kctop 6 and kdtop 7, set by hand, flux lies on half levels
+   ! kctop-1 and kdtop-1, where cuctracer keeps the fluxes but not the plume gas, and the downdraft starts on
+   ! half level kdtop with flux flowing into it. The expected tendencies, times the layer mass, are worked by
+   ! hand from the routine (the Python variant gives them too): F2 = 1.85, F3 = 2.35, F4 = 2.85, F5 = 3.5 with
+   ! the indices from the fluxes, and F2 = 1.4, F3 = 1.9, F4 = 3, F5 = 0 one half level lower (dt = 1 s).
+   h_mfu = 0.0_RKIND
+   h_mfu(1:4) = 1.0_RKIND
+   h_mfd = 0.0_RKIND
+   h_mfd(1:3) = -0.5_RKIND
+   h_du = 0.0_RKIND
+   h_du(5) = 1.0_RKIND
+   h_dd = 0.0_RKIND
+   h_p = [(1800.0_RKIND - 100.0_RKIND*k, k = 0, 8)]
+   h_q(1,:) = [4.0_RKIND, 3.0_RKIND, 2.0_RKIND, 1.0_RKIND, 0.5_RKIND, 0.25_RKIND, 0.0_RKIND, 0.0_RKIND]
+   h_ix(:,1) = [8, 5, 6]
+   h_ix(:,2) = [8, 6, 7]
+   h_expect(:,1) = [-1.85_RKIND, -0.5_RKIND, -0.5_RKIND, -0.65_RKIND, 3.5_RKIND, 0.0_RKIND, 0.0_RKIND, &
+                    0.0_RKIND]*g/100.0_RKIND
+   h_expect(:,2) = [-1.4_RKIND, -0.5_RKIND, -1.1_RKIND, 3.0_RKIND, 0.0_RKIND, 0.0_RKIND, 0.0_RKIND, &
+                    0.0_RKIND]*g/100.0_RKIND
+   call derive_indices(h_mfu, h_mfd, h_p, 1, d_kcbot, d_kctop, d_kdtop, d_lddraf)
+   call check(all([d_kcbot, d_kctop, d_kdtop] == h_ix(:,1)) .and. d_lddraf .and. h_mfu(10-h_ix(2,2)) > 0.0_RKIND &
+              .and. h_mfd(10-h_ix(3,2)) < 0.0_RKIND, 'masked half levels: the fluxes give kcbot 8, kctop 5, '// &
+              'kdtop 6, and one half level lower flux lies on half levels kctop-1 and kdtop-1')
+   do j = 1, 2
+      call ctrans(h_mfu, h_mfd, h_du, h_dd, h_p, h_q, 1, h_ix(1,j), h_ix(2,j), h_ix(3,j), .true., 1.0_RKIND, h_r, &
+                  errflg)
+      worst_var = maxval(abs(h_r(1,:) - h_expect(:,j)))/maxval(abs(h_expect(:,j)))
+      worst_ctr = relative_mass_residual((h_p(1:8) - h_p(2:9))/g, h_q(1,:), h_q(1,:) + h_r(1,:))
+      write(*,'(a,2i3,2(a,es9.2))') 'measured masked half levels, kctop kdtop', h_ix(2,j), h_ix(3,j), &
+         ': |ctr - hand|/max ', worst_var, ', mass residual ', worst_ctr
+      call check(errflg == 0 .and. worst_var <= 1.0e-12_RKIND, 'masked half levels, kctop '// &
+                 achar(iachar('0') + h_ix(2,j))//': cu_ntiedtke_ctrans_run gives the tendencies worked by hand '// &
+                 'within 1e-12 of the largest')
+      call check(worst_ctr <= 1.0e-12_RKIND, 'masked half levels, kctop '//achar(iachar('0') + h_ix(2,j))// &
+                 ': cuctracer conserves mass on dp/g')
+   end do
 
    call get_environment_variable('CHEMPAS_UNIT_COLUMNS', dir, status=status)
    call check(status == 0, 'fixture directory is set (CHEMPAS_UNIT_COLUMNS)')
@@ -123,25 +168,8 @@ program test_cu_ctracer_reference
       call check(worst_mass <= 1.0e-12_RKIND, trim(cases(ic))//': the production operator conserves mass on m_d')
 
       ! cuctracer, top-down, with the gases as they are and no scavenging
-      do k = 1, nz
-         chem(1,nz+1-k,:) = q0(:,k)
-         mf_up(1,nz+1-k) = mfu(k)
-         mf_down(1,nz+1-k) = mfd(k)
-         detr_up(1,nz+1-k) = detru(k)
-         detr_down(1,nz+1-k) = detrd(k)
-      end do
-      paph(1,:) = p(nz+1:1:-1)
-      ghti = 0.0_RKIND
-      ptenc = -1.0_RKIND
-      call cu_ntiedtke_ctrans_run(klon=1, klev=nz, nchem=nt, ldcum=[.true.], lddraf=[d_lddraf], kctype=[ktype], &
-                                  kcbot=[d_kcbot], kctop=[d_kctop], kdtop=[d_kdtop], grav=g, ztmst=dt_x, &
-                                  do_scav=.false., fscav=fscav, chem=chem, ptenc=ptenc, &
-                                  ghti=ghti, paph=paph, pmfu=mf_up, pmfd=mf_down, pmfude_rate=detr_up, &
-                                  pmfdde_rate=detr_down, errmsg=errmsg, errflg=errflg)
+      call ctrans(mfu, mfd, detru, detrd, p, q0, ktype, d_kcbot, d_kctop, d_kdtop, d_lddraf, dt_x, r_ctr, errflg)
       call check(errflg == 0, trim(cases(ic))//': cu_ntiedtke_ctrans_run succeeds')
-      do k = 1, nz
-         r_ctr(:,k) = ptenc(1,nz+1-k,:)
-      end do
       if (midlevel) then
          call check(all(r_ctr == 0.0_RKIND) .and. all(r_var == 0.0_RKIND), &
                     trim(cases(ic))//': cuctracer skips mid-level convection (zero tendency), as the variant does')
@@ -189,8 +217,7 @@ contains
       integer :: u, row, ios
 
       if (allocated(m_d)) deallocate(m_d, p, mfu, mfd, detru, detrd, qtu, qtd, qv, q0, qref, r_py, r_var, q, &
-                                     r_prod, r_ctr, Mu, Du, Nd, Dd, Eu, Ed, m_moist, chem, ptenc, paph, ghti, &
-                                     mf_up, mf_down, detr_up, detr_down, fscav)
+                                     r_prod, r_ctr, Mu, Du, Nd, Dd, Eu, Ed, m_moist)
       open(newunit=u, file=path, status='old', action='read', iostat=ios)
       found = ios == 0
       if (.not. found) return
@@ -204,9 +231,6 @@ contains
       allocate(m_d(nz), p(nz+1), mfu(nz), mfd(nz), detru(nz), detrd(nz), qtu(nz), qtd(nz), qv(nz), m_moist(nz))
       allocate(q0(nt,nz), qref(nt,nz), r_py(nt,nz), r_var(nt,nz), q(nt,nz), r_prod(nt,nz), r_ctr(nt,nz))
       allocate(Mu(nz+1,1), Du(nz,1), Nd(nz+1,1), Dd(nz,1), Eu(nz,1), Ed(nz,1))
-      allocate(chem(1,nz,nt), ptenc(1,nz,nt), paph(1,nz+1), ghti(1,nz+1), mf_up(1,nz), mf_down(1,nz), &
-               detr_up(1,nz), detr_down(1,nz), fscav(nt))
-      fscav = 0.0_RKIND
       read(u, *, iostat=ios) dt
       if (ios == 0) read(u, *, iostat=ios) m_d
       if (ios == 0) read(u, *, iostat=ios) p
@@ -238,6 +262,41 @@ contains
       found = ios == 0 .and. comment(1:1) == '#'
       m_moist = (p(1:nz) - p(2:nz+1))/g
    end subroutine read_case
+
+   ! cu_ntiedtke_ctrans_run on one column given as new Tiedtke's exports (k = 1 at the ground), turned top-down,
+   ! with the gases q_in(n,k) as they are, no scavenging and the indices given; r(n,k) is its tendency
+   subroutine ctrans(fu, fd, du, dd, pi, q_in, kt, kb, kc, kd, draft, step, r, flag)
+      real(RKIND), intent(in) :: fu(:), fd(:), du(:), dd(:), pi(:), q_in(:,:), step
+      integer, intent(in) :: kt, kb, kc, kd
+      logical, intent(in) :: draft
+      real(RKIND), intent(out) :: r(:,:)
+      integer, intent(out) :: flag
+      real(RKIND) :: tracer(1,size(fu),size(q_in,1)), tend(1,size(fu),size(q_in,1)), ph(1,size(pi)), &
+                     gh(1,size(pi)), up(1,size(fu)), down(1,size(fu)), up_detr(1,size(fu)), down_detr(1,size(fu)), &
+                     scav(size(q_in,1))
+      character(len=256) :: msg
+      integer :: nl, kk
+
+      nl = size(fu)
+      do kk = 1, nl
+         tracer(1,nl+1-kk,:) = q_in(:,kk)
+         up(1,nl+1-kk) = fu(kk)
+         down(1,nl+1-kk) = fd(kk)
+         up_detr(1,nl+1-kk) = du(kk)
+         down_detr(1,nl+1-kk) = dd(kk)
+      end do
+      ph(1,:) = pi(nl+1:1:-1)
+      gh = 0.0_RKIND
+      scav = 0.0_RKIND
+      tend = -1.0_RKIND
+      call cu_ntiedtke_ctrans_run(klon=1, klev=nl, nchem=size(q_in,1), ldcum=[.true.], lddraf=[draft], &
+                                  kctype=[kt], kcbot=[kb], kctop=[kc], kdtop=[kd], grav=g, ztmst=step, &
+                                  do_scav=.false., fscav=scav, chem=tracer, ptenc=tend, ghti=gh, paph=ph, pmfu=up, &
+                                  pmfd=down, pmfude_rate=up_detr, pmfdde_rate=down_detr, errmsg=msg, errflg=flag)
+      do kk = 1, nl
+         r(:,kk) = tend(1,nl+1-kk,:)
+      end do
+   end subroutine ctrans
 
    ! new Tiedtke's indices of a column from its fluxes, as described at the top of this file
    subroutine derive_indices(fu, fd, pi, kt, kbot, ktop, kdown, draft)
