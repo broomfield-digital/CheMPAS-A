@@ -68,6 +68,8 @@ sources=(
 support=("$here/unit_assert.F90")
 # Test helpers that use production modules, compiled after the sources.
 late_support=("$here/mynn_column.F90" "$here/ntiedtke_column.F90")
+# Reference code compiled for one test only, after the sources it uses (reference/README.md).
+declare -A test_support=([test_cu_ctracer_reference]="$here/reference/cu_ntiedtke_ctrans.F90")
 # Reference column fixtures (columns/make_diffusion_fixtures.py).
 export CHEMPAS_UNIT_COLUMNS=${CHEMPAS_UNIT_COLUMNS:-$here/../columns}
 
@@ -120,6 +122,9 @@ for name in "${tests[@]}"; do
     for src in "${late_support[@]}"; do
         compile "$src"
     done
+    if [[ -n "${test_support[$name]:-}" ]]; then
+        compile "${test_support[$name]}"
+    fi
     objects=(*.o)
     compile "$here/$name.F90"
     # shellcheck disable=SC2086

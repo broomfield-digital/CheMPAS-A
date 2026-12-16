@@ -18,6 +18,14 @@ index (n-1)//2 when sorted by Courant number):
 For each, the reference is the five species of the plume fixtures after one step dt under the column's dry
 plumes, in the 50-digit decimal layer-budget form (ntiedtke_reference.kernel), rounded once to double.
 
+Each fixture also carries the cross-check against Laura Fowler's cuctracer (unit/test_cu_ctracer_reference.F90):
+a step dt_x = dt/n, n the least whole number that brings our Courant number to 0.5 or less, so that our kernel
+takes one substep; the script checks that cuctracer's moist Courant number (ntiedtke_reference.moist_courant) is
+at most 0.8 there, so that it does not scale the fluxes. At dt_x: new Tiedtke's indices derived from the fluxes
+(ntiedtke_reference.scheme_indices), the production tendency in the 50-digit decimal layer-budget form
+(ntiedtke_reference.tendency), and the tendency of the one-step variant that reproduces cuctracer
+(ntiedtke_reference.CUCTRACER, with the gases as they are).
+
 Usage: make_ntiedtke_fixtures.py CAPTURE_DIR [OUTDIR] [--dt 720]   (OUTDIR default: this directory)
 Each fixture is written to ntiedtke_<name>.txt:
     # comment (the rule, the captured column, ktype, courant, nsub and "nclosed N", the closures the adapter
@@ -29,6 +37,11 @@ Each fixture is written to ntiedtke_<name>.txt:
     mfu, mfd, detru, detrd, qtu, qtd, qv   (one line of nz values each, as captured)
     q0 rows (nt lines of nz values)
     reference rows (nt lines)
+    # comment (the cuctracer cross-check: dt_x and both Courant numbers there)
+    dt_x
+    kcbot kctop kdtop lddraf   (counted from the top; lddraf 1 or 0)
+    production tendency rows at dt_x [s-1] (nt lines)
+    cuctracer variant tendency rows at dt_x [s-1] (nt lines)
 Running it twice on the same capture gives byte-identical files.
 """
 import argparse
@@ -108,7 +121,28 @@ def fixture(name, rule, s, column):
     lines += [r for a in (column.mfu, column.mfd, column.detru, column.detrd, column.qtu, column.qtd, column.qv)
               for r in rows(a)]
     lines += rows(q0) + rows(ref)
+    lines += cross_check(name, column, analysis, q0, courant)
     return "\n".join(lines) + "\n", nsub, courant
+
+
+def cross_check(name, column, analysis, q0, courant):
+    """The fixture lines of the cuctracer cross-check (module docstring)."""
+    c, p, op = column, analysis.plumes, analysis.operator
+    dt_x, n = nr.cross_check_step(courant, c.dt)
+    courant_x = float(nr.courant_number(dt_x, c.m_d, [(p.Mu, op.Eu)], [(p.Nd, op.Ed)]))
+    ix = nr.scheme_indices(c.mfu, c.mfd, c.p, c.ktype)
+    moist = nr.moist_courant(c.mfu, c.p, dt_x, ix.kctop[0])
+    if not (courant_x <= nr.CROSS_CHECK_COURANT and moist <= nr.CUCTRACER_LIMIT):
+        raise ValueError(f"{name}: at dt_x = {dt_x:g} s the Courant number is {courant_x:.6f} (at most 0.5) and "
+                         f"cuctracer's {moist:.6f} (at most 0.8)")
+    production = nr.tendency(c.m_d, [(p.Mu, op.Eu)], [(p.Nd, op.Ed)], q0)
+    variant = nr.one_step(nr.column_fluxes(c, coordinates="moist"), q0, nr.CUCTRACER, dt=np.array([dt_x]), ix=ix)[0]
+    comment = (f"# cuctracer cross-check at dt_x = dt/{n} = {dt_x:g} s: courant {courant_x:.6f} (at most 0.5, one "
+               f"substep), cuctracer's moist courant {moist:.6f} (at most 0.8, no flux scaling); then kcbot kctop "
+               f"kdtop lddraf derived from the fluxes, the production tendency at dt_x (50-digit decimal "
+               f"layer-budget form) and the tendency of the variant reproducing cuctracer [s-1]")
+    return ([comment, f"{dt_x:.17e}", f"{ix.kcbot[0]} {ix.kctop[0]} {ix.kdtop[0]} {int(ix.lddraf[0])}"]
+            + rows(production) + rows(variant))
 
 
 def main(argv=None):

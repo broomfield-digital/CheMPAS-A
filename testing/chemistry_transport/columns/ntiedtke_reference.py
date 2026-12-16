@@ -38,6 +38,11 @@ Three parts, each written from its rule and not from the Fortran:
    are finite; mfu >= 0, mfd <= 0, du >= 0, dd >= 0, qv >= 0; mfu(nz) = mfd(nz) = dd(nz) = 0; and qtu (qtd) is
    finite and in [0, 1) wherever mfu > 0 (mfd < 0). Plume water is read only on a face with flux.
 
+   For measurement only, the dry fractions can be taken otherwise: none (fe = fu = fd = 1, no conversion),
+   environment only (every plume face takes the fe of the layer the air leaves), or the plume water misread as
+   a mixing ratio (1/(1+qt) where qt > 0). The adapter records each layer's reconciliation term X, the argument
+   of the max above: X > 0 raises the dry detrainment by X, X < 0 the dry entrainment by -X.
+
    The dry plumes then get their entrainment by continuity, Eu(k) = Mu(k+1) - Mu(k) + Du(k) and
    Ed(k) = Nd(k) - Nd(k+1) + Dd(k): a value in [-1e-12*max(plume flux), 0) is roundoff and taken as 0, and
    the plumes are rejected if any value is negative or not finite, a flux crosses the ground or top face, a
@@ -52,6 +57,28 @@ Three parts, each written from its rule and not from the Fortran:
 
    with D(k) = M(k) + E(k) - M(k+1) for an updraft and N(k+1) + E(k) - N(k) for a downdraft. Exact fractions
    are not feasible for 55 layers and several substeps; 50 digits round to the same double.
+
+4. One-step variants of the kernel, for comparison with Laura Fowler's cuctracer (cu_ntiedtke_ctrans.F90) and
+   for measurement: the tendency dq/dt = (F(k) - F(k+1))/m(k) at the initial gases, in double precision and
+   in flux form, F(f) = M(f) cu(f) - N(f) cd(f) + compensation, with the plume gas cu (cd) crossing face f
+   rebuilt from the current gases. Switches (Variant), the production operator first:
+     detrain     the mixed concentration, cu(k+1) = (M(k) cu(k) + Eu q)/(M(k) + Eu), or the entering one,
+                 cu(k+1) = (M(k) cu(k) + Eu q - Du cu(k))/M(k+1); likewise the downdraft;
+     start       a downdraft leaves its top layer s as a*cu(s) + (1-a)*q(s), a = 0 (the environment);
+     compensate  upwind per plume, -M(f) q(f) + N(f) q(f-1), or the net flux with the layer above,
+                 -(M(f) - N(f)) q(f);
+     coordinates dry (the adapter's plumes, entrainment by continuity, on m_d) or the scheme's moist ones
+                 (the exports as they are, with no closure, the entrainment by continuity unclipped, on
+                 dp/g = (p(k) - p(k+1))/g); the gases are passed as they are in both;
+     fractions   the adapter's dry fractions (part 2), in dry coordinates;
+   and what else cuctracer does: gate (it transports only ktype 1 and 2 with kcbot - kctop >= 1), masks (fluxes
+   only from half level kctop-1, kdtop-1 for the downdraft, down, and no tendency above half level kctop-1 or in
+   the top layer), lowest (where the lowest layer would go negative within dt, the downdraft gas on its top face
+   is reset so that it ends at exactly zero), least_flux (no plume concentration divides by less than new
+   Tiedtke's least flux, 1e-10). cuctracer (CUCTRACER) is: entering, a = 0.1, layer above, moist, and all four;
+   it also scales every flux when the updraft flux on a half level exceeds 0.8 of the layer above's moist mass
+   per step (moist_courant), which a step chosen by cross_check_step avoids. Its indices come from the fluxes
+   (scheme_indices). Half level jk, counted from the top, is face nz + 2 - jk.
 
 Also: the five species of the plume fixtures on nz layers, and the cloud-base face of a captured updraft.
 """
@@ -173,8 +200,9 @@ def read_capture(capture_dir, dt):
 
 @dataclass
 class Plumes:
-    """Dry plumes of one column: Mu, Nd on the nz+1 faces, Du, Dd in the nz layers (Decimal, kg m-2 s-1), and
-    the closures of the scheme's rule as (layer k from the ground, raise in kg m-2 s-1) per plume."""
+    """Dry plumes of one column: Mu, Nd on the nz+1 faces, Du, Dd in the nz layers (Decimal, kg m-2 s-1), the
+    closures of the scheme's rule as (layer k from the ground, raise in kg m-2 s-1) per plume, and each layer's
+    reconciliation term X per plume (kg m-2 s-1)."""
     ok: bool
     reason: str
     Mu: list
@@ -183,6 +211,8 @@ class Plumes:
     Dd: list
     closed_up: list = field(default_factory=list)
     closed_down: list = field(default_factory=list)
+    reconcile_up: list = field(default_factory=list)
+    reconcile_down: list = field(default_factory=list)
 
     @property
     def nclosed(self):
@@ -193,8 +223,24 @@ def _rejected(nz, reason):
     return Plumes(False, reason, [ZERO] * (nz + 1), [ZERO] * nz, [ZERO] * (nz + 1), [ZERO] * nz)
 
 
-def adapt(mfu, mfd, du, dd, qtu, qtd, qv):
-    """new Tiedtke's moist exports of one column -> dry Plumes, by the rule in the module docstring."""
+FRACTIONS = ("plume", "none", "environment", "mixing_ratio")
+
+
+def _plume_fraction(qt, fe_left, fractions):
+    """Dry fraction of the plume air on a face with flux: qt is its exported water, fe_left the environment's
+    dry fraction of the layer the air leaves."""
+    if fractions == "none":
+        return ONE
+    if fractions == "environment" or not qt > 0:
+        return fe_left
+    return ONE - dec(qt) if fractions == "plume" else ONE / (ONE + dec(qt))
+
+
+def adapt(mfu, mfd, du, dd, qtu, qtd, qv, fractions="plume"):
+    """new Tiedtke's moist exports of one column -> dry Plumes, by the rule in the module docstring; fractions
+    other than "plume" are the measured alternatives."""
+    if fractions not in FRACTIONS:
+        raise ValueError(f"dry fractions {fractions!r} are not one of {FRACTIONS}")
     arrays = [np.asarray(a, dtype=np.float64) for a in (mfu, mfd, du, dd, qtu, qtd, qv)]
     mfu, mfd, du, dd, qtu, qtd, qv = arrays
     nz = mfu.size
@@ -235,22 +281,24 @@ def adapt(mfu, mfd, du, dd, qtu, qtd, qv):
                 Ddm[k] = need
         Eum = [Mm[k + 1] - Mm[k] + Dum[k] for k in range(nz)]
         Edm = [Nm[k] - Nm[k + 1] + Ddm[k] for k in range(nz)]
-        fe = [ONE / (ONE + dec(v)) for v in qv]
+        fe = [ONE] * nz if fractions == "none" else [ONE / (ONE + dec(v)) for v in qv]
         fu, fd = [ONE] * (nz + 1), [ONE] * (nz + 1)
         for k in range(nz):              # export index k + 1 is face k + 2, the top face of layer k + 1
             if up[k]:
-                fu[k + 1] = ONE - dec(qtu[k]) if qtu[k] > 0 else fe[k]
+                fu[k + 1] = _plume_fraction(qtu[k], fe[k], fractions)
             if down[k]:
-                fd[k + 1] = ONE - dec(qtd[k]) if qtd[k] > 0 else fe[k + 1]
+                fd[k + 1] = _plume_fraction(qtd[k], fe[k + 1], fractions)
         Mu = [fu[f] * Mm[f] for f in range(nz + 1)]
         Nd = [fd[f] * Nm[f] for f in range(nz + 1)]
-        Du, Dd = [], []
+        Du, Dd, Xu, Xd = [], [], [], []
         for k in range(nz):
             fuo = fu[k + 1] if Mm[k + 1] > 0 else fu[k]
             fdo = fd[k] if Nm[k] > 0 else fd[k + 1]
-            Du.append(fuo * Dum[k] + max(ZERO, fe[k] * Eum[k] - fuo * Dum[k] - (Mu[k + 1] - Mu[k])))
-            Dd.append(fdo * Ddm[k] + max(ZERO, fe[k] * Edm[k] - fdo * Ddm[k] - (Nd[k] - Nd[k + 1])))
-    return Plumes(True, "", Mu, Du, Nd, Dd, closed_up, closed_down)
+            Xu.append(fe[k] * Eum[k] - fuo * Dum[k] - (Mu[k + 1] - Mu[k]))
+            Xd.append(fe[k] * Edm[k] - fdo * Ddm[k] - (Nd[k] - Nd[k + 1]))
+            Du.append(fuo * Dum[k] + max(ZERO, Xu[k]))
+            Dd.append(fdo * Ddm[k] + max(ZERO, Xd[k]))
+    return Plumes(True, "", Mu, Du, Nd, Dd, closed_up, closed_down, Xu, Xd)
 
 
 # ---------------------------------------------------------------- entrainment by continuity
@@ -327,22 +375,57 @@ def substeps(courant):
     return max(1, math.ceil(courant))
 
 
+def _layer_budget(m_d, ups, downs):
+    """(m, mtot, ntot, up, down) of the layer-budget form, each plume as (flux, entrainment, detrainment);
+    called in CONTEXT."""
+    ups, downs = _decimal_plumes(ups), _decimal_plumes(downs)
+    m = [dec(v) for v in m_d]
+    nz = len(m)
+    mtot = [sum((M[f] for M, _ in ups), ZERO) for f in range(nz + 1)]
+    ntot = [sum((N[f] for N, _ in downs), ZERO) for f in range(nz + 1)]
+    if any(t[0] != 0 or t[nz] != 0 for t in (mtot, ntot)):
+        raise ValueError("the ground and top faces must be closed")
+    up = [(M, E, [M[k] + E[k] - M[k + 1] for k in range(nz)]) for M, E in ups]
+    down = [(N, E, [N[k + 1] + E[k] - N[k] for k in range(nz)]) for N, E in downs]
+    if any(d < 0 for _, _, D in up + down for d in D):
+        raise ValueError("negative detrainment")
+    return m, mtot, ntot, up, down
+
+
+def _rhs(q, mtot, ntot, up, down):
+    """m_d dq/dt of the layer-budget form for one species' gases q; called in CONTEXT."""
+    nz = len(q)
+    rhs = [ZERO] * nz
+    for M, E, D in up:
+        c = [ZERO] * nz
+        for k in range(nz):
+            below = c[k - 1] if k > 0 else ZERO
+            if M[k] + E[k] > 0:
+                c[k] = (M[k] * below + E[k] * q[k]) / (M[k] + E[k])
+            rhs[k] += D[k] * c[k] - E[k] * q[k]
+    for N, E, D in down:
+        c = [ZERO] * nz
+        for k in range(nz - 1, -1, -1):
+            above = c[k + 1] if k < nz - 1 else ZERO
+            if N[k + 1] + E[k] > 0:
+                c[k] = (N[k + 1] * above + E[k] * q[k]) / (N[k + 1] + E[k])
+            rhs[k] += D[k] * c[k] - E[k] * q[k]
+    for k in range(nz):
+        rhs[k] -= (mtot[k] + ntot[k + 1]) * q[k]
+        if k < nz - 1:
+            rhs[k] += mtot[k + 1] * q[k + 1]
+        if k > 0:
+            rhs[k] += ntot[k] * q[k - 1]
+    return rhs
+
+
 def kernel(dt, m_d, ups, downs, q0, check_integer=True):
     """(nsub, q after dt as doubles, courant) for q0 (nt, nz) under updrafts ups and downdrafts downs, each
     given as (flux on the nz+1 faces, entrainment in the nz layers). A Courant number within 1e-6 of an
     integer is rejected (ValueError) when check_integer is set: a double-precision count could differ."""
     with localcontext(CONTEXT):
-        ups, downs = _decimal_plumes(ups), _decimal_plumes(downs)
-        m = [dec(v) for v in m_d]
+        m, mtot, ntot, up, down = _layer_budget(m_d, ups, downs)
         nz = len(m)
-        mtot = [sum((M[f] for M, _ in ups), ZERO) for f in range(nz + 1)]
-        ntot = [sum((N[f] for N, _ in downs), ZERO) for f in range(nz + 1)]
-        if any(t[0] != 0 or t[nz] != 0 for t in (mtot, ntot)):
-            raise ValueError("the ground and top faces must be closed")
-        up = [(M, E, [M[k] + E[k] - M[k + 1] for k in range(nz)]) for M, E in ups]
-        down = [(N, E, [N[k + 1] + E[k] - N[k] for k in range(nz)]) for N, E in downs]
-        if any(d < 0 for _, _, D in up + down for d in D):
-            raise ValueError("negative detrainment")
         courant = courant_number(dt, m_d, ups, downs)
         if check_integer and near_integer(courant):
             raise ValueError(f"courant number {courant:.10e} is within 1e-6 of an integer")
@@ -353,30 +436,18 @@ def kernel(dt, m_d, ups, downs, q0, check_integer=True):
         for row in range(len(q0)):
             q = [dec(v) for v in q0[row]]
             for _ in range(nsub):
-                rhs = [ZERO] * nz
-                for M, E, D in up:
-                    c = [ZERO] * nz
-                    for k in range(nz):
-                        below = c[k - 1] if k > 0 else ZERO
-                        if M[k] + E[k] > 0:
-                            c[k] = (M[k] * below + E[k] * q[k]) / (M[k] + E[k])
-                        rhs[k] += D[k] * c[k] - E[k] * q[k]
-                for N, E, D in down:
-                    c = [ZERO] * nz
-                    for k in range(nz - 1, -1, -1):
-                        above = c[k + 1] if k < nz - 1 else ZERO
-                        if N[k + 1] + E[k] > 0:
-                            c[k] = (N[k + 1] * above + E[k] * q[k]) / (N[k + 1] + E[k])
-                        rhs[k] += D[k] * c[k] - E[k] * q[k]
-                for k in range(nz):
-                    rhs[k] -= (mtot[k] + ntot[k + 1]) * q[k]
-                    if k < nz - 1:
-                        rhs[k] += mtot[k + 1] * q[k + 1]
-                    if k > 0:
-                        rhs[k] += ntot[k] * q[k - 1]
+                rhs = _rhs(q, mtot, ntot, up, down)
                 q = [q[k] + dts * rhs[k] / m[k] for k in range(nz)]
             out[row] = [float(v) for v in q]
     return nsub, out, courant
+
+
+def tendency(m_d, ups, downs, q0):
+    """The one-step tendency dq/dt [s-1] of q0 (nt, nz) in the layer-budget form, rounded once to double."""
+    with localcontext(CONTEXT):
+        m, mtot, ntot, up, down = _layer_budget(m_d, ups, downs)
+        return np.array([[float(r / mk) for r, mk in zip(_rhs([dec(v) for v in row], mtot, ntot, up, down), m)]
+                         for row in q0])
 
 
 # ---------------------------------------------------------------- one captured column
@@ -438,6 +509,188 @@ def summary(column):
         detrains_below_base=bool(base_face > 1 and np.any(c.detru[:base_face - 1] != 0)),
         pressure_error=float(np.max(np.abs((c.p[:-1] - c.p[1:]) / (GRAVITY * c.m_d * (1.0 + c.qv)) - 1.0))),
     )
+
+
+# ---------------------------------------------------------------- one-step variants (part 4)
+
+LEAST_FLUX = 1e-10                      # new Tiedtke's least flux, cmfcmin [kg m-2 s-1]
+CROSS_CHECK_COURANT = 0.5               # our Courant number at the cross-check step is at most this
+CUCTRACER_LIMIT = 0.8                   # cuctracer scales its fluxes above this moist Courant number
+
+
+@dataclass(frozen=True)
+class Variant:
+    """The switches of one_step (module docstring, part 4); the defaults are the production operator."""
+    detrain: str = "mixed"              # or "entering"
+    start: float = 0.0                  # a: a downdraft starts as a*updraft + (1-a)*environment
+    compensate: str = "upwind"          # or "above"
+    coordinates: str = "dry"            # or "moist"
+    fractions: str = "plume"            # dry coordinates: "none", "environment", "mixing_ratio"
+    gate: bool = False
+    masks: bool = False
+    lowest: bool = False
+    least_flux: bool = False
+
+
+PRODUCTION = Variant()
+CUCTRACER = Variant(detrain="entering", start=0.1, compensate="above", coordinates="moist", gate=True, masks=True,
+                    lowest=True, least_flux=True)
+
+
+@dataclass
+class Fluxes:
+    """The plumes of nc columns for one_step (float64, leading axis over columns): M, N (downward) on the nz+1
+    faces; Eu, Du, Ed, Dd and the layer mass m in the nz layers."""
+    M: np.ndarray
+    Eu: np.ndarray
+    Du: np.ndarray
+    N: np.ndarray
+    Ed: np.ndarray
+    Dd: np.ndarray
+    m: np.ndarray
+
+    @staticmethod
+    def stack(items):
+        return Fluxes(*(np.concatenate([getattr(f, name) for f in items]) for name in Fluxes.__annotations__))
+
+
+@dataclass
+class Indices:
+    """new Tiedtke's indices of nc columns, counted from the top as cuctracer takes them."""
+    ktype: np.ndarray
+    kcbot: np.ndarray
+    kctop: np.ndarray
+    kdtop: np.ndarray
+    lddraf: np.ndarray
+
+    @staticmethod
+    def stack(items):
+        return Indices(*(np.concatenate([getattr(x, name) for x in items]) for name in Indices.__annotations__))
+
+
+def scheme_indices(mfu, mfd, p, ktype):
+    """new Tiedtke's indices of one column, from its exported fluxes: kctop the highest half level with updraft
+    flux, kdtop the highest with downdraft flux (klev + 1 without one, the scheme's value then), lddraf whether
+    the downdraft has flux, and kcbot the cloud base of cloud_base (face b is half level nz + 2 - b; -1 when the
+    updraft has no flux on face 2)."""
+    mfu, mfd = np.asarray(mfu, dtype=np.float64), np.asarray(mfd, dtype=np.float64)
+    nz = mfu.size
+    up, down = np.nonzero(mfu > 0)[0], np.nonzero(mfd < 0)[0]
+    base, _ = cloud_base(mfu, p, ktype)
+    return Indices(ktype=np.array([ktype]), kcbot=np.array([nz + 2 - base if base else -1]),
+                   kctop=np.array([nz - up.max() if up.size else -1]),
+                   kdtop=np.array([nz - down.max() if down.size else nz + 1]), lddraf=np.array([down.size > 0]))
+
+
+def column_fluxes(column, coordinates="dry", fractions="plume"):
+    """One captured column's Fluxes: in dry coordinates the adapter's plumes with these dry fractions and their
+    entrainment by continuity, on m_d; in moist coordinates the scheme's plumes as exported, with no closure
+    (detrainment Dum(k) = detru(k), Ddm(k) = detrd(k-1), Ddm(1) = Nm(2)) and the entrainment by continuity
+    unclipped, on dp/g."""
+    c = column
+    if coordinates == "moist":
+        M, N = np.concatenate([[0.0], c.mfu]), np.concatenate([[0.0], 0.0 - c.mfd])
+        Du, Dd = c.detru.copy(), np.concatenate([[N[1]], c.detrd[:-1]])
+        Eu, Ed, m = M[1:] - M[:-1] + Du, N[:-1] - N[1:] + Dd, (c.p[:-1] - c.p[1:]) / GRAVITY
+    elif coordinates == "dry":
+        p = adapt(c.mfu, c.mfd, c.detru, c.detrd, c.qtu, c.qtd, c.qv, fractions=fractions)
+        return dry_fluxes(Analysis(c, p, entrainment(p.Mu, p.Du, p.Nd, p.Dd) if p.ok else None))
+    else:
+        raise ValueError(f"coordinates {coordinates!r} are neither dry nor moist")
+    return Fluxes(*(a[None, :] for a in (M, Eu, Du, N, Ed, Dd, m)))
+
+
+def dry_fluxes(analysis):
+    """The Fluxes of a column's dry plumes (an Analysis the adapter and continuity accepted), on m_d."""
+    p, op = analysis.plumes, analysis.operator
+    if not analysis.accepted:
+        raise ValueError(f"{analysis.column.label}: {p.reason or op.reason}")
+    arrays = [np.array([float(v) for v in a]) for a in (p.Mu, op.Eu, p.Du, p.Nd, op.Ed, p.Dd)]
+    return Fluxes(*(a[None, :] for a in arrays + [analysis.column.m_d.copy()]))
+
+
+def cross_check_step(courant, dt):
+    """(dt_x, n): dt/n for the least whole n >= 1 that brings the Courant number courant (at dt) to 0.5 or less."""
+    n = max(1, math.ceil(float(courant) / CROSS_CHECK_COURANT))
+    return dt / n, n
+
+
+def moist_courant(mfu, p, dt, kctop):
+    """cuctracer's Courant number at step dt: the largest updraft flux on half level jk, for max(2, kctop) <= jk
+    <= klev, times g*dt over the moist mass of the layer above that half level; mfu(k) is on half level
+    nz + 1 - k, and the layer above it has dp = p(k+1) - p(k+2)."""
+    mfu, p = np.asarray(mfu, dtype=np.float64), np.asarray(p, dtype=np.float64)
+    k = np.arange(mfu.size - 1)
+    ratio = mfu[k] * GRAVITY * dt / (p[k + 1] - p[k + 2])
+    return float(np.max(np.where(mfu.size - k >= kctop, ratio, 0.0), initial=0.0))
+
+
+def _divide(num, den, least_flux):
+    if least_flux:
+        den = np.maximum(den, LEAST_FLUX)
+    return num / np.where(den != 0, den, 1.0)
+
+
+def one_step(fl, q, v, dt=None, ix=None):
+    """The one-step tendency dq/dt [s-1], (nc, nt, nz), of the gases q ((nt, nz) or (nc, nt, nz)) under the
+    plumes fl of nc columns in variant v (module docstring, part 4). v.lowest needs the step dt [s] (nc values),
+    v.masks and v.gate the scheme's indices ix. Arrays are 0-based: face f is the lower face of layer f."""
+    M, N, m = fl.M.copy(), fl.N.copy(), fl.m
+    nc, nz = m.shape
+    q = np.broadcast_to(np.asarray(q, dtype=np.float64), (nc,) + np.shape(q)[-2:])
+    nt = q.shape[1]
+    face = np.arange(nz + 1)[None, :]
+    if v.masks:
+        if np.any(ix.kctop < 4) or np.any(ix.lddraf & (ix.kdtop < 3)):
+            raise ValueError("cuctracer reads values it never sets when kctop < 4 or kdtop < 3")
+        M[face > (nz + 2 - ix.kctop)[:, None]] = 0.0          # half level jk is face nz + 1 - jk
+        N[(face > (nz + 2 - ix.kdtop)[:, None]) | ~ix.lddraf[:, None]] = 0.0
+
+    cu = np.zeros((nc, nt, nz + 1))                            # updraft gas crossing face f
+    for k in range(nz):
+        inflow, out, E = M[:, k, None], M[:, k + 1, None], fl.Eu[:, k, None]
+        if v.detrain == "mixed":
+            c = _divide(inflow * cu[:, :, k] + E * q[:, :, k], inflow + E, v.least_flux)
+        else:
+            c = _divide(inflow * cu[:, :, k] + E * q[:, :, k] - fl.Du[:, k, None] * cu[:, :, k], out, v.least_flux)
+        cu[:, :, k + 1] = np.where(out > 0, np.where(inflow > 0, c, q[:, :, k]), 0.0)
+    cd = np.zeros((nc, nt, nz + 1))                            # downdraft gas crossing face f
+    for k in range(nz - 1, 0, -1):
+        inflow, out, E = N[:, k + 1, None], N[:, k, None], fl.Ed[:, k, None]
+        if v.detrain == "mixed":
+            c = _divide(inflow * cd[:, :, k + 1] + E * q[:, :, k], inflow + E, v.least_flux)
+        else:
+            c = _divide(inflow * cd[:, :, k + 1] + E * q[:, :, k] - fl.Dd[:, k, None] * cd[:, :, k + 1], out,
+                        v.least_flux)
+        updraft = np.where(M[:, k, None] > 0, cu[:, :, k], q[:, :, k])
+        start = v.start * updraft + (1.0 - v.start) * q[:, :, k]
+        cd[:, :, k] = np.where(out > 0, np.where(inflow > 0, c, start), 0.0)
+
+    Mi, Ni = M[:, None, 1:nz], N[:, None, 1:nz]
+    if v.compensate == "upwind":
+        comp = -Mi * q[:, :, 1:nz] + Ni * q[:, :, :nz - 1]
+    else:
+        comp = -(Mi - Ni) * q[:, :, 1:nz]
+    F = np.zeros((nc, nt, nz + 1))
+    F[:, :, 1:nz] = Mi * cu[:, :, 1:nz] - Ni * cd[:, :, 1:nz] + comp
+    if v.lowest:
+        dt = np.asarray(dt, dtype=np.float64)[:, None]
+        empties = (q[:, :, 0] - dt * F[:, :, 1] / m[:, 0, None] < 0) & np.any(N > 0, axis=1)[:, None]
+        cd1 = _divide(M[:, 1, None] * cu[:, :, 1] + comp[:, :, 0] - q[:, :, 0] * m[:, 0, None] / dt, N[:, 1, None],
+                      v.least_flux)
+        reset = M[:, 1, None] * cu[:, :, 1] - N[:, 1, None] * cd1 + comp[:, :, 0]
+        F[:, :, 1] = np.where(empties & ((N[:, 1, None] > 0) | v.least_flux), reset, F[:, :, 1])
+    if v.masks:
+        keep = face <= np.minimum(nz - 1, nz + 2 - ix.kctop)[:, None]
+        F = np.where(keep[:, None, :], F, 0.0)
+    R = (F[:, :, :-1] - F[:, :, 1:]) / m[:, None, :]
+    if v.masks:
+        keep = face[:, :nz] <= np.minimum(nz - 2, nz + 1 - ix.kctop)[:, None]
+        R = np.where(keep[:, None, :], R, 0.0)
+    if v.gate:
+        transported = (ix.ktype != 0) & (ix.ktype != 3) & (ix.kcbot - ix.kctop >= 1)
+        R = np.where(transported[:, None, None], R, 0.0)
+    return R
 
 
 # ---------------------------------------------------------------- species and cloud base

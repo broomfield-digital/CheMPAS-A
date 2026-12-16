@@ -4,7 +4,10 @@
 The adapter is checked on the hand exports of the Fortran adapter's unit test (unit/test_cu_gas.F90), with
 the expected values worked by hand there; the 50-digit decimal kernel on two plume fixtures of
 make_plume_fixtures.py (exact rational references); the reader on a capture written here as the model double
-writes it; and the cloud-base search on ramps built as new Tiedtke builds them.
+writes it; and the cloud-base search on ramps built as new Tiedtke builds them. The one-step variants are
+checked on hand columns whose tendencies are worked out below, switch by switch; the production variant also
+against the decimal layer-budget tendency on the plume fixtures; and the scheme's indices, the cross-check step
+and the adapter's other dry fractions on hand exports.
 """
 import math
 import sys
@@ -347,6 +350,256 @@ def test_species_are_those_of_the_plume_fixtures():
     q0 = np.array([[float(v) for v in line.split()] for line in lines[-2 * nt:-nt]])
     assert np.array_equal(q, q0)
     assert nr.species(55).shape == (5, 55)
+
+
+# ---------------------------------------------------------------- other dry fractions, reconciliation
+
+def adapt_with(export, fractions):
+    return nr.adapt(export["mfu"], export["mfd"], export["du"], export["dd"], export["qtu"], export["qtd"],
+                    export["qv"], fractions=fractions)
+
+
+def test_no_conversion_gives_the_moist_numbers():
+    p = adapt_with(zero_water_export(), "none")
+    assert p.ok and p.nclosed == 0
+    assert floats(p.Mu) == MU_DRY and floats(p.Du) == DU_DRY and floats(p.Nd) == ND_DRY and floats(p.Dd) == DD_DRY
+
+
+def test_environment_only_and_mixing_ratio_fractions():
+    # environment only: every plume face takes fe of the layer the air leaves, fe = 8/9, 4/5, 16/17, 32/33 in
+    # layers 1 to 4; the misreading: 1/(1+qt) = 64/65 where the plume water is 1/64, fe where it is zero
+    p = adapt_with(zero_water_export(), "environment")
+    assert p.ok and within(p.Mu, [0.0, 16 / 9, 12 / 5, 40 / 17, 16 / 11, 0.0, 0.0])
+    assert within(p.Nd, [0.0, 2 / 5, 16 / 17, 8 / 11, 0.0, 0.0, 0.0])
+    p = adapt_with(zero_water_export(), "mixing_ratio")
+    assert p.ok and within(p.Mu, [0.0, 16 / 9, 12 / 5, 32 / 13, 96 / 65, 0.0, 0.0])
+    assert within(p.Nd, [0.0, 32 / 65, 16 / 17, 48 / 65, 0.0, 0.0, 0.0])
+    for name in ("plume", "none", "environment", "mixing_ratio"):
+        assert nr.entrainment(*(adapt_with(zero_water_export(), name).__dict__[k]
+                                for k in ("Mu", "Du", "Nd", "Dd"))).ok, name
+    try:
+        adapt_with(zero_water_export(), "moist")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unknown dry fraction is not rejected")
+
+
+def test_reconciliation_terms_are_recorded():
+    # X(k) = fe*Em - fo*Dm - (dry flux change): a positive X raises the dry detrainment, a negative one the dry
+    # entrainment, so the dry entrainment by continuity is fe*Em + max(0, -X). Updraft layer 2:
+    # 4/5 - (12/5 - 16/9) = 8/45 (Du = 8/45, Eu = 4/5); layer 3: Eu = 669/640 = 8/17 - X
+    p = adapt(zero_water_export())
+    assert within(p.reconcile_up, [0.0, 8 / 45, 8 / 17 - 669 / 640, 0.0, 0.0, 0.0])
+    fe = [1.0 / (1.0 + v) for v in zero_water_export()["qv"]]
+    op = nr.entrainment(p.Mu, p.Du, p.Nd, p.Dd)
+    for E, Em, X in ((op.Eu, EU_DRY, p.reconcile_up), (op.Ed, ED_DRY, p.reconcile_down)):
+        assert len(X) == 6 and within(E, [f * e + max(0.0, -float(x)) for f, e, x in zip(fe, Em, X)])
+    dry = adapt(hand_export())
+    assert all(v == 0 for v in dry.reconcile_up + dry.reconcile_down)
+
+
+# ---------------------------------------------------------------- one-step variants on hand columns
+
+def hand_fluxes(M, Du, N=None, Dd=None, m=None):
+    """One column's plumes for the one-step variants: M and N on the faces, Du and Dd in the layers, the
+    entrainment by continuity, and layer masses m (1 by default)."""
+    M, Du = np.array([M], dtype=float), np.array([Du], dtype=float)
+    nz = Du.shape[1]
+    N = np.zeros((1, nz + 1)) if N is None else np.array([N], dtype=float)
+    Dd = np.zeros((1, nz)) if Dd is None else np.array([Dd], dtype=float)
+    m = np.ones((1, nz)) if m is None else np.array([m], dtype=float)
+    return nr.Fluxes(M=M, Eu=M[:, 1:] - M[:, :-1] + Du, Du=Du, N=N, Ed=N[:, :-1] - N[:, 1:] + Dd, Dd=Dd, m=m)
+
+
+def close(R, expected, tol=1e-15):
+    expected = np.asarray(expected, dtype=float)
+    return R.shape == expected.shape and np.all(np.abs(R - expected) <= tol * max(1.0, np.abs(expected).max()))
+
+
+Q3 = np.array([[3.0, 0.0, 0.0]])
+# an updraft rooted in layer 1 with flux 2 on faces 2 and 3, entraining 1 and detraining 1 in layer 2 and
+# detraining 2 in layer 3; a downdraft with flux 1 on faces 2 and 3, rooted in layer 3, detraining in layer 1
+UP = dict(M=[0, 2, 2, 0], Du=[0, 1, 2])
+UPDOWN = dict(UP, N=[0, 1, 1, 0], Dd=[1, 0, 0])
+
+
+def test_one_step_detrains_the_mixed_or_the_entering_concentration():
+    # face 2 carries 3; the updraft leaves layer 2 mixed at (2*3 + 1*0)/3 = 2, or, detraining the entering 3,
+    # at (2*3 + 1*0 - 1*3)/2 = 3/2: F2 = 6, F3 = 4 or 3 (subsidence carries layers 2 and 3, which hold 0)
+    fl = hand_fluxes(**UP)
+    assert close(nr.one_step(fl, Q3, nr.PRODUCTION), [[[-6, 2, 4]]])
+    assert close(nr.one_step(fl, Q3, nr.Variant(detrain="entering")), [[[-6, 3, 3]]])
+
+
+def test_one_step_starts_the_downdraft_from_a_mix():
+    # the downdraft leaves layer 3 as a*2 + (1-a)*0 (the updraft on face 3 carries 2) and keeps it to face 2;
+    # F2 = 6 - 2a + 3 (its compensating ascent carries layer 1 up), F3 = 4 - 2a
+    fl = hand_fluxes(**UPDOWN)
+    for a, expected in ((0.0, [-9, 5, 4]), (0.5, [-8, 5, 3]), (0.1, [-8.8, 5, 3.8])):
+        assert close(nr.one_step(fl, Q3, nr.Variant(start=a)), [[expected]]), a
+
+
+def test_one_step_compensates_a_downdraft_with_the_layer_above():
+    # the net compensation on face 2, -(2 - 1), carries layer 2's 0 instead of layer 1's 3 up: F2 = 6
+    fl = hand_fluxes(**UPDOWN)
+    assert close(nr.one_step(fl, Q3, nr.Variant(compensate="above")), [[[-6, 2, 4]]])
+    assert close(nr.one_step(fl, Q3, nr.Variant(compensate="above", start=0.5)), [[[-5, 2, 3]]])
+
+
+def test_one_step_corrects_the_lowest_layer_when_it_would_go_negative():
+    # R1 = -6 (layer above) or -9 (upwind) empties layer 1 within dt = 1/2 or 1/3: with dt = 1 the downdraft's
+    # gas on face 2 is reset so that F2 = q1*m1/dt = 3 and layer 1 ends at exactly zero; with dt = 1/4 nothing
+    fl = hand_fluxes(**UPDOWN)
+    one = np.ones(1)
+    for compensate in ("above", "upwind"):
+        v = nr.Variant(compensate=compensate, lowest=True)
+        R = nr.one_step(fl, Q3, v, dt=one)
+        assert close(R, [[[-3, -1, 4]]]) and Q3[0, 0] + 1.0 * R[0, 0, 0] == 0.0, compensate
+        R = nr.one_step(fl, Q3, v, dt=0.25 * one)
+        assert close(R, nr.one_step(fl, Q3, nr.Variant(compensate=compensate)), 0.0), compensate
+    # exactly emptied is not negative: no correction at dt = 1/2 above
+    v = nr.Variant(compensate="above", lowest=True)
+    assert close(nr.one_step(fl, Q3, v, dt=0.5 * one), [[[-6, 2, 4]]], 0.0)
+    # without a downdraft there is nothing to correct
+    assert close(nr.one_step(hand_fluxes(**UP), Q3, v, dt=one), [[[-6, 2, 4]]], 0.0)
+
+
+def test_one_step_divides_by_at_least_the_least_flux():
+    # an updraft of 1e-11 leaves layer 2 at 3*1e-11/1e-10 = 0.3 instead of 3 when divisions take at least 1e-10
+    fl = hand_fluxes(M=[0, 1e-11, 1e-11, 0], Du=[0, 0, 1e-11])
+    full, least = [[[-3e-11, 0, 3e-11]]], [[[-3e-11, 2.7e-11, 3e-12]]]
+    assert close(nr.one_step(fl, Q3, nr.PRODUCTION), full, 1e-26)
+    assert close(nr.one_step(fl, Q3, nr.Variant(least_flux=True)), least, 1e-26)
+    assert close(nr.one_step(fl, Q3, nr.Variant(detrain="entering")), full, 1e-26)
+    assert close(nr.one_step(fl, Q3, nr.Variant(detrain="entering", least_flux=True)), least, 1e-26)
+
+
+def indices(ktype, kcbot, kctop, kdtop, lddraf=False):
+    return nr.Indices(ktype=np.array([ktype]), kcbot=np.array([kcbot]), kctop=np.array([kctop]),
+                      kdtop=np.array([kdtop]), lddraf=np.array([lddraf]))
+
+
+def test_one_step_masks_and_gate_as_cuctracer():
+    # eight layers; an updraft with flux 1 on faces 2 to 5 detrains in layer 5, so the highest face with flux is
+    # half level kctop = 5 (top-down). With that kctop the masks change nothing; with kctop = 6 (half level 5 is
+    # kctop - 1, the last one cuctracer keeps) layer 5 is outside them and gets no tendency
+    q = np.array([[4.0, 3.0, 2.0, 1.0, 0.5, 0.25, 0.0, 0.0]])
+    fl = hand_fluxes(M=[0, 1, 1, 1, 1, 0, 0, 0, 0], Du=[0, 0, 0, 0, 1, 0, 0, 0])
+    base = nr.one_step(fl, q, nr.PRODUCTION)
+    masked = nr.Variant(masks=True)
+    assert close(nr.one_step(fl, q, masked, ix=indices(1, 7, 5, 9)), base, 0.0)
+    R = nr.one_step(fl, q, masked, ix=indices(1, 7, 6, 9))
+    assert R[0, 0, 4] == 0.0 and base[0, 0, 4] != 0.0 and close(np.delete(R, 4, 2), np.delete(base, 4, 2), 0.0)
+    # cuctracer reads values it never set where the cloud top is at half level 3 or above: not reproduced
+    try:
+        nr.one_step(fl, q, masked, ix=indices(1, 7, 3, 9))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("kctop = 3 is not rejected")
+    gate = nr.Variant(gate=True)
+    assert close(nr.one_step(fl, q, gate, ix=indices(1, 7, 5, 9)), base, 0.0)
+    for ktype, kcbot in ((3, 7), (1, 5), (2, 4)):
+        assert np.all(nr.one_step(fl, q, gate, ix=indices(ktype, kcbot, 5, 9)) == 0.0), (ktype, kcbot)
+
+
+def test_one_step_variants_conserve_and_keep_a_uniform_gas():
+    # eight layers with both plumes (cloud top on half level 5, downdraft top on half level 6) and uneven layer
+    # masses, every combination of switches
+    fl = hand_fluxes(M=[0, 0.4, 0.7, 0.9, 0.5, 0, 0, 0, 0], Du=[0.0, 0.1, 0.2, 0.6, 0.5, 0, 0, 0],
+                     N=[0, 0.2, 0.3, 0.35, 0, 0, 0, 0, 0], Dd=[0.2, 0.15, 0.1, 0, 0, 0, 0, 0],
+                     m=[3.0, 2.0, 2.5, 1.5, 4.0, 5.0, 6.0, 7.0])
+    assert np.all(fl.Eu >= 0) and np.all(fl.Ed >= 0) and fl.Ed[0, 1] > 0
+    ix = indices(1, 7, 5, 6, lddraf=True)
+    q = np.vstack([np.array([5.0, 2.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]), np.full(8, 3.0), np.zeros(8)])
+    for detrain in ("mixed", "entering"):
+        for start in (0.0, 0.1, 0.5):
+            for compensate in ("upwind", "above"):
+                for flags in ({}, dict(lowest=True), dict(least_flux=True), dict(masks=True, gate=True)):
+                    v = nr.Variant(detrain=detrain, start=start, compensate=compensate, **flags)
+                    R = nr.one_step(fl, q, v, dt=np.array([0.5]), ix=ix)
+                    assert abs(np.sum(fl.m[0] * R[0, 0])) <= 1e-15 * np.sum(fl.m[0] * np.abs(R[0, 0])), v
+                    assert np.all(np.abs(R[0, 1]) <= 1e-15 * 3.0) and np.all(R[0, 2] == 0.0), v
+
+
+def test_production_variant_is_the_layer_budget_tendency():
+    # the plume fixtures with one updraft and at most one downdraft
+    for name in ("updown", "courant", "deep", "midlevel"):
+        dt, m_d, ups, downs, q0, _, _ = read_plume_fixture(here / "columns" / f"plume_{name}.txt")
+        up, down = plumes_with_entrainment(m_d, ups, downs)
+        ref = nr.tendency(m_d, up, down, q0)
+        M, Eu = (np.array([[float(v) for v in a]]) for a in up[0])
+        N, Ed = ((np.array([[float(v) for v in a]]) for a in down[0]) if down else
+                 (np.zeros_like(M), np.zeros_like(Eu)))
+        fl = nr.Fluxes(M=M, Eu=Eu, Du=M[:, :-1] + Eu - M[:, 1:], N=N, Ed=Ed, Dd=N[:, 1:] + Ed - N[:, :-1],
+                       m=np.array([m_d]))
+        R = nr.one_step(fl, q0, nr.PRODUCTION)[0]
+        assert np.max(np.abs(R - ref)) <= 1e-15 * np.max(np.abs(ref)), name
+
+
+# ---------------------------------------------------------------- one captured column for the variants
+
+def hand_column(export, p, m_d, ktype=1):
+    nz = len(export["mfu"])
+    return nr.Column(rank=0, ordinal=1, time=0.0, iCell=1, ktype=ktype, dt=720.0,
+                     mfu=np.array(export["mfu"], dtype=float), mfd=np.array(export["mfd"], dtype=float),
+                     detru=np.array(export["du"], dtype=float), detrd=np.array(export["dd"], dtype=float),
+                     qtu=np.array(export["qtu"], dtype=float), qtd=np.array(export["qtd"], dtype=float),
+                     qv=np.array(export["qv"], dtype=float), m_d=np.array(m_d, dtype=float),
+                     p=np.array(p, dtype=float))
+
+
+def test_column_fluxes_in_dry_and_moist_coordinates():
+    e = zero_water_export()
+    p = np.array([1e5, 9e4, 8e4, 7e4, 6e4, 5e4, 4e4])
+    m_d = (p[:-1] - p[1:]) / nr.GRAVITY / (1.0 + np.array(e["qv"]))
+    c = hand_column(e, p, m_d)
+    dry = nr.column_fluxes(c)
+    pl = adapt(e)
+    op = nr.entrainment(pl.Mu, pl.Du, pl.Nd, pl.Dd)
+    for got, want in ((dry.M, pl.Mu), (dry.Du, pl.Du), (dry.N, pl.Nd), (dry.Dd, pl.Dd), (dry.Eu, op.Eu),
+                      (dry.Ed, op.Ed)):
+        assert got.shape == (1, len(want)) and floats(want) == got[0].tolist()
+    assert np.array_equal(dry.m[0], m_d)
+    moist = nr.column_fluxes(c, coordinates="moist")
+    assert moist.M[0].tolist() == [0.0, 2.0, 3.0, 2.5, 1.5, 0.0, 0.0]
+    assert moist.N[0].tolist() == [0.0, 0.5, 1.0, 0.75, 0.0, 0.0, 0.0]
+    assert moist.Du[0].tolist() == e["du"] and moist.Dd[0].tolist() == [0.5, 0.75, 0.25, 0.0, 0.0, 0.0]
+    assert moist.Eu[0].tolist() == EU_DRY and moist.Ed[0].tolist() == ED_DRY
+    assert np.array_equal(moist.m[0], (p[:-1] - p[1:]) / nr.GRAVITY)
+    # no closure in the scheme's own coordinates: a detrainment short of what the flux loses stays short
+    e["du"][2] = 0.25
+    moist = nr.column_fluxes(hand_column(e, p, m_d), coordinates="moist")
+    assert moist.Du[0, 2] == 0.25 and moist.Eu[0, 2] == -0.25
+
+
+def test_scheme_indices_from_the_fluxes():
+    # 11 layers, half level jk (from the top) = face 13 - jk: cloud base on face 5 (kcbot = 8), the highest
+    # updraft flux on face 8 (export index 7, kctop = 5); a downdraft with flux on faces 2 to 4 (kdtop = 9);
+    # none in the second column (kdtop = klev + 1 = 12, the scheme's value without a downdraft)
+    mfu, p = ramp_column(1, 5, 0.03, [0.035, 0.02, 0.01])
+    mfd = np.zeros(11)
+    mfd[:3] = [-0.01, -0.02, -0.015]
+    ix = nr.scheme_indices(mfu, mfd, p, 1)
+    assert (ix.ktype[0], ix.kcbot[0], ix.kctop[0], ix.kdtop[0], bool(ix.lddraf[0])) == (1, 8, 5, 9, True)
+    ix = nr.scheme_indices(mfu, np.zeros(11), p, 2)
+    assert (ix.kcbot[0], ix.kctop[0], ix.kdtop[0], bool(ix.lddraf[0])) == (8, 5, 12, False)
+    both = nr.Indices.stack([nr.scheme_indices(mfu, mfd, p, 1), ix])
+    assert both.kctop.tolist() == [5, 5] and both.lddraf.tolist() == [True, False]
+
+
+def test_cross_check_step():
+    # the model step divided by the least whole number that brings the Courant number to 0.5 or less
+    assert nr.cross_check_step(0.3, 720.0) == (720.0, 1)
+    assert nr.cross_check_step(0.5, 720.0) == (720.0, 1)
+    assert nr.cross_check_step(1.3, 720.0) == (240.0, 3)
+    assert nr.cross_check_step(2.5, 720.0) == (144.0, 5)
+    # cuctracer's own limit: the updraft flux on half level jk over the mass of the layer above it, from kctop
+    mfu = np.array([1.0, 2.0, 0.5, 0.0])
+    p = np.array([1e5, 9e4, 8e4, 7e4, 6e4])
+    assert nr.moist_courant(mfu, p, 10.0, 2) == max(1.0, 2.0, 0.5) * nr.GRAVITY * 10.0 / 1e4
+    assert nr.moist_courant(mfu, p, 10.0, 3) == max(1.0, 2.0) * nr.GRAVITY * 10.0 / 1e4
 
 
 if __name__ == "__main__":

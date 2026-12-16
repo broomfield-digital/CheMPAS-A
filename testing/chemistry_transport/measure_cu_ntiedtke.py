@@ -32,8 +32,39 @@ Writes the census to OUT and its tables (markdown) to standard output:
     scheme divides the water flux by 1e-10, not by the flux, so the plume water means nothing).
 Exits 1 when there is a finding: a rejected column, a closure other than the expected one, zero plume water on a
 face with flux other than the expected one, or plume water that does not follow the specific convention.
+
+Usage: measure_cu_ntiedtke.py CAPTURE_DIR --measure --json OUT [--dt 720]
+
+With --measure the script writes, instead of the census, measurements of the convective gas operator against
+Laura Fowler's cuctracer and of the moist-to-dry conversion to OUT, and their tables (markdown) to standard
+output. Each is a one-step tendency of the five species of the plume fixtures (ntiedtke_reference.one_step),
+compared with the production operator's by the m_d-weighted L1 difference over the production tendency's L1
+norm, per column and species (bottom, aloft, gradient; the uniform and zero species have no transport to
+compare, and a column whose production tendency of a species is zero is counted, not compared). Distributions
+(median, 99th percentile by numpy's linear interpolation, largest value and its column) are by type: deep,
+shallow, midlevel, and midlevel_not_weak (mid-level columns whose largest updraft flux is at least 1e-9, the
+census's weak limit; every weak column is mid-level). The step is the cross-check step dt_x of each column
+(ntiedtke_reference.cross_check_step); only the lowest-layer correction depends on it.
+  - each cuctracer switch on its own: entering detrainment, compensation with the layer above, moist
+    coordinates, masks, lowest-layer correction, least flux; the downdraft switches (compensation, lowest
+    layer) on columns with a downdraft; and the columns cuctracer's gate skips, by type;
+  - a downdraft started 50/50 and 10/90, on columns with a downdraft, with the updraft-to-downdraft transfer
+    a*Nd(s) it would add on the start face s, over the updraft flux Mu(s) there and over the column's largest
+    dry flux;
+  - cuctracer as a whole (ntiedtke_reference.CUCTRACER), on the deep and shallow columns it transports, and the
+    flux scaling it would apply at the model step dt (zmfs = min(1, 0.8/moist Courant number));
+  - moist to dry: |fu*(1+qv) - 1| on every face with plume flux (fu the production dry fraction Mu/Mm or Nd/Nm,
+    qv that of the layer the air leaves), by type and plume, for faces with a moist flux of at least 1e-10 and
+    below it, unweighted and weighted by the face's flux over the column's largest moist flux; the
+    reconciliation terms (the adapter's X, ntiedtke_reference) as the dry detrainment max(0, X) and entrainment
+    max(0, -X) they add, the column's largest over its largest moist flux, by type and plume; and the tendency
+    difference against no conversion, the environment-only form and the mixing-ratio misreading.
+The humidity terms are judged against 1 percent by their largest value. Exits 1 when there is a finding: a
+humidity term above 1 percent, or a column outside what the variants assume (an updraft or downdraft whose flux
+faces are not contiguous, no updraft flux on a downdraft's start face, kctop < 4 or kdtop < 3).
 """
 import argparse
+import dataclasses
 import json
 import sys
 from collections import Counter
@@ -324,12 +355,377 @@ def tables(c):
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- measurements (--measure)
+
+SPECIES = ("bottom", "aloft", "gradient")             # the species with a gradient, rows 0-2 of nr.species
+GROUPS = ("deep", "shallow", "midlevel", "midlevel_not_weak")
+LINE = 0.01                                           # the humidity terms are expected below 1 percent
+CHUNK = 4096
+FLUX_SETS = ("plume", "none", "environment", "mixing_ratio", "moist")
+# each cuctracer switch on its own: (variant, flux set, columns: all or those with a downdraft)
+SWITCHES = {
+    "entering": (nr.Variant(detrain="entering"), "plume", "all"),
+    "above": (nr.Variant(compensate="above"), "plume", "downdraft"),
+    "moist": (nr.Variant(coordinates="moist"), "moist", "all"),
+    "masks": (nr.Variant(masks=True), "plume", "all"),
+    "lowest": (nr.Variant(lowest=True), "plume", "downdraft"),
+    "least_flux": (nr.Variant(least_flux=True), "plume", "all"),
+}
+STARTS = {"0.5": 0.5, "0.1": 0.1}
+CONVERSIONS = ("none", "environment", "mixing_ratio")
+
+
+def groups_of(c, weak):
+    names = [TYPES.get(c.ktype)]
+    if c.ktype == 3 and not weak:
+        names.append("midlevel_not_weak")
+    return names
+
+
+def column_record(c):
+    """What the measurements need of one captured column, or None when the adapter or continuity rejects it."""
+    a = nr.analyze(c)
+    if not a.accepted:
+        return None
+    fluxes = {"plume": nr.dry_fluxes(a), "moist": nr.column_fluxes(c, coordinates="moist")}
+    for name in CONVERSIONS:
+        fluxes[name] = nr.column_fluxes(c, fractions=name)
+    ix = nr.scheme_indices(c.mfu, c.mfd, c.p, c.ktype)
+    down = 0.0 - c.mfd
+    fmax = float(max(c.mfu.max(), down.max()))
+    up_faces, down_faces = np.nonzero(c.mfu > 0)[0], np.nonzero(c.mfd < 0)[0]
+    M, N = fluxes["plume"].M[0], fluxes["plume"].N[0]
+    rec = dict(where=dict(rank=c.rank, refresh=c.ordinal, iCell=c.iCell, ktype=c.ktype, largest_flux=fmax),
+               groups=groups_of(c, c.mfu.max() < WEAK_FLUX), fluxes=fluxes, ix=ix,
+               dt_x=nr.cross_check_step(a.courant, c.dt)[0], lddraf=bool(down_faces.size),
+               zmfs=min(1.0, nr.CUCTRACER_LIMIT / max(nr.moist_courant(c.mfu, c.p, c.dt, ix.kctop[0]), 1e-300)),
+               updraft_gap=bool(up_faces.size and up_faces.size != up_faces.max() + 1),
+               downdraft_gap=bool(down_faces.size and down_faces.size != down_faces.max() - down_faces.min() + 1),
+               base_above_ground=bool(down_faces.size and down_faces.min() > 0),
+               supported=bool(ix.kctop[0] >= 4 and (not down_faces.size or ix.kdtop[0] >= 3)))
+    if down_faces.size:
+        s = down_faces.max() + 1                       # start face (0-based): the top layer s leaves through it
+        rec.update(start_updraft=float(M[s]), start_downdraft=float(N[s]), largest_dry=float(max(M.max(), N.max())))
+    # moist to dry on faces: export index k is face k + 1; the updraft leaves layer k, the downdraft layer k + 1
+    faces = []
+    for plume, idx, flux, dry in (("updraft", up_faces, c.mfu, M), ("downdraft", down_faces, down, N)):
+        for k in idx:
+            leave = c.qv[k] if plume == "updraft" else c.qv[k + 1]
+            s_ = abs(dry[k + 1] / flux[k] * (1.0 + leave) - 1.0)
+            faces.append((plume, flux[k] < LEAST_FLUX, s_, s_ * flux[k] / fmax))
+    rec["faces"] = faces
+    rec["reconcile"] = {}
+    for plume, X in (("updraft", a.plumes.reconcile_up), ("downdraft", a.plumes.reconcile_down)):
+        x = np.array([float(v) for v in X])
+        rec["reconcile"][plume] = {"detrainment": float(np.max(np.maximum(x, 0.0))) / fmax,
+                                   "entrainment": float(np.max(np.maximum(-x, 0.0))) / fmax}
+    return rec
+
+
+def l1_terms(R, base, m):
+    """(numerator, denominator) of the m_d-weighted relative L1 difference, (nc, species)."""
+    return (np.sum(m[:, None, :] * np.abs(R - base), axis=2)[:, :len(SPECIES)],
+            np.sum(m[:, None, :] * np.abs(base), axis=2)[:, :len(SPECIES)])
+
+
+def evaluate(chunk, q0, out):
+    """The variants on a chunk of column records; appends per-column L1 terms to out."""
+    fl = {name: nr.Fluxes.stack([r["fluxes"][name] for r in chunk]) for name in FLUX_SETS}
+    ix = nr.Indices.stack([r["ix"] for r in chunk])
+    dt_x = np.array([r["dt_x"] for r in chunk])
+    m = fl["plume"].m
+    base = nr.one_step(fl["plume"], q0, nr.PRODUCTION)
+    runs = {name: nr.one_step(fl[flux], q0, v, dt=dt_x, ix=ix) for name, (v, flux, _) in SWITCHES.items()}
+    runs.update({f"start_{a}": nr.one_step(fl["plume"], q0, nr.Variant(start=x)) for a, x in STARTS.items()})
+    runs["cuctracer"] = nr.one_step(fl["moist"], q0, nr.CUCTRACER, dt=dt_x, ix=ix)
+    no_lowest = nr.one_step(fl["moist"], q0, dataclasses.replace(nr.CUCTRACER, lowest=False), dt=dt_x, ix=ix)
+    num, den = l1_terms(runs["cuctracer"], no_lowest, m)
+    out.setdefault("lowest_within_cuctracer", []).extend(zip(num, den))
+    runs.update({f"conversion_{name}": nr.one_step(fl[name], q0, nr.PRODUCTION) for name in CONVERSIONS})
+    uniform = q0[3, 0]
+    for name, R in runs.items():
+        num, den = l1_terms(R, base, m)
+        out.setdefault(name, []).extend(zip(num, den))
+        check = out.setdefault("uniform_and_zero", {}).setdefault(name, [0.0, 0.0])
+        check[0] = max(check[0], float(np.max(np.abs(R[:, 3, :]) * dt_x[:, None])) / uniform)
+        check[1] = max(check[1], float(np.max(np.abs(R[:, 4, :]))))
+    transported = (ix.ktype != 0) & (ix.ktype != 3) & (ix.kcbot - ix.kctop >= 1)
+    out.setdefault("transported", []).extend(transported.tolist())
+
+
+def dist(values, where):
+    """Median, 99th percentile and largest value of values, with the column of the largest."""
+    v = np.asarray(values, dtype=np.float64)
+    if not v.size:
+        return {"n": 0}
+    i = int(np.argmax(v))
+    return {"n": int(v.size), "median": float(np.median(v)), "p99": float(np.percentile(v, 99)),
+            "max": float(v[i]), "where_max": where[i]}
+
+
+def smallest(values, where):
+    """Smallest value, 1st percentile and median of values, with the column of the smallest."""
+    v = np.asarray(values, dtype=np.float64)
+    if not v.size:
+        return {"n": 0}
+    i = int(np.argmin(v))
+    return {"n": int(v.size), "min": float(v[i]), "p01": float(np.percentile(v, 1)), "median": float(np.median(v)),
+            "where_min": where[i]}
+
+
+def l1_distributions(records, terms, columns):
+    """{group: {species: dist}} of the relative L1 differences over the chosen columns, and the cases left out
+    (zero production tendency) with how many of them the variant changes."""
+    out, skipped = {}, {}
+    for group in GROUPS:
+        rows = [(r, t) for r, t in zip(records, terms) if group in r["groups"] and columns(r)]
+        out[group], skipped[group] = {}, {}
+        for j, name in enumerate(SPECIES):
+            kept = [(r["where"], num[j] / den[j]) for r, (num, den) in rows if den[j] > 0]
+            out[group][name] = dist([v for _, v in kept], [w for w, _ in kept])
+            zero = [num[j] for _, (num, den) in rows if not den[j] > 0]
+            skipped[group][name] = {"zero_production": len(zero), "changed": int(sum(v > 0 for v in zero))}
+    return out, skipped
+
+
+def measure(capture_dir, dt):
+    records, terms = [], {}
+    chunk, q0 = [], None
+    for column in nr.iter_capture(capture_dir, dt):
+        rec = column_record(column)
+        if rec is None:
+            raise SystemExit(f"{column.label}: rejected by the adapter or continuity (see the census)")
+        q0 = nr.species(column.nz) if q0 is None else q0
+        records.append(rec)
+        chunk.append(rec)
+        if len(chunk) == CHUNK:
+            evaluate(chunk, q0, terms)
+            for r in chunk:
+                del r["fluxes"]
+            chunk = []
+    if chunk:
+        evaluate(chunk, q0, terms)
+        for r in chunk:
+            del r["fluxes"]
+    for r, t in zip(records, terms["transported"]):
+        r["transported"] = t
+
+    out = {"capture_dir": str(Path(capture_dir).resolve()), "dt": dt, "columns": len(records),
+           "groups": {g: sum(g in r["groups"] for r in records) for g in GROUPS},
+           "definitions": {
+               "l1": "sum m_d |R_variant - R_production| / sum m_d |R_production| of the one-step tendencies, per "
+                     "column and species",
+               "midlevel_not_weak": f"mid-level columns whose largest updraft flux is at least {WEAK_FLUX:g}",
+               "dt_x": "the cross-check step: dt/n, n the least whole number with a Courant number of 0.5 or less",
+               "face": "|fu*(1+qv) - 1| on faces with plume flux; weighted: times the face's moist flux over the "
+                       "column's largest moist flux",
+               "reconcile": "the column's largest dry detrainment max(0, X) or entrainment max(0, -X) that the "
+                            "reconciliation adds, over its largest moist flux"}}
+    out["structure"] = {
+        "kctop_min": int(min(r["ix"].kctop[0] for r in records)),
+        "kdtop_min": int(min((r["ix"].kdtop[0] for r in records if r["lddraf"]), default=0)),
+        "unsupported": sum(not r["supported"] for r in records),
+        "updraft_gap": sum(r["updraft_gap"] for r in records),
+        "downdraft_gap": sum(r["downdraft_gap"] for r in records),
+        "no_updraft_at_start": sum(r["lddraf"] and not r["start_updraft"] > 0 for r in records),
+        "downdraft": {g: sum(g in r["groups"] and r["lddraf"] for r in records) for g in GROUPS},
+        "downdraft_base_above_ground": {g: sum(g in r["groups"] and r["base_above_ground"] for r in records)
+                                        for g in GROUPS}}
+    out["cross_check_n"] = {g: {str(n): c for n, c in sorted(Counter(round(dt / r["dt_x"]) for r in records
+                                                                     if g in r["groups"]).items())} for g in GROUPS}
+    everyone, with_downdraft = (lambda r: True), (lambda r: r["lddraf"])
+
+    out["switches"] = {}
+    for name, (v, flux, cols) in SWITCHES.items():
+        l1, skipped = l1_distributions(records, terms[name], with_downdraft if cols == "downdraft" else everyone)
+        out["switches"][name] = {"variant": {k: getattr(v, k) for k in v.__dataclass_fields__}, "flux_set": flux,
+                                 "columns": cols, "l1": l1, "zero_production": skipped}
+    out["gate_skipped"] = {g: sum(g in r["groups"] and not r["transported"] for r in records) for g in GROUPS}
+
+    out["start"] = {}
+    for a, x in STARTS.items():
+        l1, skipped = l1_distributions(records, terms[f"start_{a}"], with_downdraft)
+        rows = [r for r in records if r["lddraf"]]
+        out["start"][a] = {"l1": l1, "zero_production": skipped, "transfer_over_updraft": {}, "transfer_over_largest": {}}
+        for g in GROUPS:
+            sel = [r for r in rows if g in r["groups"]]
+            out["start"][a]["transfer_over_updraft"][g] = dist([x * r["start_downdraft"] / r["start_updraft"]
+                                                                for r in sel], [r["where"] for r in sel])
+            out["start"][a]["transfer_over_largest"][g] = dist([x * r["start_downdraft"] / r["largest_dry"]
+                                                                for r in sel], [r["where"] for r in sel])
+
+    l1, skipped = l1_distributions(records, terms["cuctracer"], lambda r: r["transported"])
+    out["cuctracer"] = {"l1": {g: l1[g] for g in ("deep", "shallow")},
+                        "zero_production": {g: skipped[g] for g in ("deep", "shallow")}}
+    largest = max(l1[g][s]["max"] for g in ("deep", "shallow") for s in SPECIES if l1[g][s]["n"])
+    out["cuctracer"]["largest"] = largest
+    l1, skipped = l1_distributions(records, terms["lowest_within_cuctracer"], lambda r: r["transported"])
+    out["cuctracer"]["lowest_within"] = {
+        "definition": "sum m_d |R_cuctracer - R_without_the_correction| / sum m_d |R_without_the_correction|, at dt_x",
+        "l1": {g: l1[g] for g in ("deep", "shallow")},
+        "zero_without": {g: skipped[g] for g in ("deep", "shallow")},
+        "columns_changed": {g: {s: int(sum(num[j] > 0 for r, (num, _) in zip(records, terms["lowest_within_cuctracer"])
+                                           if g in r["groups"] and r["transported"])) for j, s in enumerate(SPECIES)}
+                            for g in ("deep", "shallow")}}
+    out["cuctracer"]["bound"] = 1.5 * largest
+    out["cuctracer_scaling_at_dt"] = {}
+    for g in ("deep", "shallow"):
+        sel = [r for r in records if g in r["groups"] and r["transported"]]
+        out["cuctracer_scaling_at_dt"][g] = {"columns": len(sel), "scaled": sum(r["zmfs"] < 1 for r in sel),
+                                             "zmfs": smallest([r["zmfs"] for r in sel], [r["where"] for r in sel])}
+    out["uniform_and_zero"] = {name: {"uniform_largest_change_over_q": v[0], "zero_largest_tendency": v[1]}
+                               for name, v in terms["uniform_and_zero"].items()}
+
+    hum = {"line": LINE, "face": {}, "reconcile": {}, "conversion": {}}
+    for g in GROUPS:
+        hum["face"][g] = {}
+        for plume in PLUMES:
+            hum["face"][g][plume] = {}
+            for low, label in ((False, "at_least_1e-10"), (True, "below_1e-10")):
+                rows = [(r["where"], s, w) for r in records if g in r["groups"]
+                        for p_, lo, s, w in r["faces"] if p_ == plume and lo == low]
+                hum["face"][g][plume][label] = {"unweighted": dist([s for _, s, _ in rows], [w for w, _, _ in rows]),
+                                                "weighted": dist([w_ for _, _, w_ in rows], [w for w, _, _ in rows])}
+    for g in GROUPS:
+        hum["reconcile"][g] = {plume: {kind: dist([r["reconcile"][plume][kind] for r in records if g in r["groups"]],
+                                                  [r["where"] for r in records if g in r["groups"]])
+                                       for kind in ("detrainment", "entrainment")} for plume in PLUMES}
+    for name in CONVERSIONS:
+        l1, skipped = l1_distributions(records, terms[f"conversion_{name}"], everyone)
+        hum["conversion"][name] = {"l1": l1, "zero_production": skipped}
+    terms_list = []
+    for g, by_plume in hum["face"].items():
+        for plume, by_low in by_plume.items():
+            for kind in ("unweighted", "weighted"):
+                d = by_low["at_least_1e-10"][kind]
+                if d["n"]:
+                    terms_list.append((f"face {kind}, flux >= 1e-10", g, plume, d["max"]))
+    for g, by_plume in hum["reconcile"].items():
+        for plume, by_kind in by_plume.items():
+            for kind, d in by_kind.items():
+                terms_list.append((f"reconciled {kind}", g, plume, d["max"]))
+    for name, block in hum["conversion"].items():
+        for g, by_species in block["l1"].items():
+            for s, d in by_species.items():
+                if d["n"]:
+                    terms_list.append((f"tendency against {name}", g, s, d["max"]))
+    hum["terms"] = [{"term": t, "group": g, "of": o, "largest": v, "above_line": v > LINE} for t, g, o, v in terms_list]
+    out["humidity"] = hum
+
+    findings = [f"humidity term above 1 percent: {t['term']}, {t['group']}, {t['of']}: {t['largest']:.4g}"
+                for t in hum["terms"] if t["above_line"]]
+    st = out["structure"]
+    for key, text in (("unsupported", "columns with kctop < 4 or kdtop < 3"),
+                      ("updraft_gap", "updrafts whose flux faces are not contiguous"),
+                      ("downdraft_gap", "downdrafts whose flux faces are not contiguous"),
+                      ("no_updraft_at_start", "downdrafts with no updraft flux on their start face")):
+        if st[key]:
+            findings.append(f"{st[key]} {text}")
+    out["findings"] = findings
+    return out
+
+
+def triple(d):
+    return f"{g(d['median'])} / {g(d['p99'])} / {g(d['max'])}" if d["n"] else "-"
+
+
+def measurement_tables(c):
+    lines = ["## Columns", "", "| Group | columns | with a downdraft | downdraft ending above the ground | "
+             "skipped by cuctracer's gate | cross-check step dt/n: columns |", "| --- " * 6 + "|"]
+    st = c["structure"]
+    for grp in GROUPS:
+        lines.append(f"| {grp} | {c['groups'][grp]} | {st['downdraft'][grp]} | {st['downdraft_base_above_ground'][grp]} "
+                     f"| {c['gate_skipped'][grp]} | " + ", ".join(f"{n}: {k}" for n, k in c["cross_check_n"][grp].items())
+                     + " |")
+    lines += ["", f"Smallest kctop {st['kctop_min']}, smallest kdtop {st['kdtop_min']}; columns outside what the "
+              f"variants assume: {st['unsupported']}; updrafts or downdrafts with flux faces that are not contiguous: "
+              f"{st['updraft_gap']}, {st['downdraft_gap']}; downdrafts without updraft flux on their start face: "
+              f"{st['no_updraft_at_start']}."]
+
+    def l1_table(title, l1, note=""):
+        out = ["", f"## {title}", ""] + ([note, ""] if note else [])
+        out += ["| Group | n | " + " | ".join(f"{s}: median / p99 / max" for s in SPECIES) + " |", "| --- " * 5 + "|"]
+        for grp, by_species in l1.items():
+            n = max(d["n"] for d in by_species.values())
+            out.append(f"| {grp} | {n} | " + " | ".join(triple(by_species[s]) for s in SPECIES) + " |")
+        return out
+
+    names = {"entering": "detrain the entering concentration", "above": "compensate a downdraft with the layer "
+             "above (columns with a downdraft)", "moist": "the scheme's moist coordinates", "masks": "cuctracer's "
+             "masks (kctop-1, kdtop-1, the top layer)", "lowest": "the lowest-layer correction at dt_x (columns with "
+             "a downdraft)", "least_flux": "divide by at least the least flux 1e-10"}
+    for name, block in c["switches"].items():
+        lines += l1_table(f"cuctracer switch on its own: {names[name]} (relative L1 against production)", block["l1"])
+    for a, block in c["start"].items():
+        lines += l1_table(f"Downdraft started {a} updraft + {1 - float(a):g} environment (columns with a downdraft; "
+                          f"relative L1 against production)", block["l1"])
+        lines += ["", "| Group | transfer over the updraft flux on the start face: median / p99 / max | "
+                  "over the column's largest dry flux |", "| --- | --- | --- |"]
+        for grp in GROUPS:
+            lines.append(f"| {grp} | {triple(block['transfer_over_updraft'][grp])} | "
+                         f"{triple(block['transfer_over_largest'][grp])} |")
+    cu = c["cuctracer"]
+    lines += l1_table("cuctracer as a whole against production (the columns it transports)", cu["l1"],
+                      f"Largest {cu['largest']:.6g}; the Fortran cross-check's frozen bound is 1.5 times it, "
+                      f"{cu['bound']:.6g}.")
+    low = cu["lowest_within"]
+    lines += l1_table("cuctracer's lowest-layer correction within cuctracer at dt_x (relative L1 against cuctracer "
+                      "without it)", low["l1"], "Columns it changes: " + "; ".join(
+                          f"{grp} " + ", ".join(f"{s} {n}" for s, n in row.items())
+                          for grp, row in low["columns_changed"].items()) + ".")
+    lines += ["", f"## cuctracer's flux scaling at the model step dt = {c['dt']:g} s", "",
+              "| Group | columns | scaled (zmfs < 1) | zmfs: smallest / 1st percentile / median |", "| --- " * 4 + "|"]
+    for grp, row in c["cuctracer_scaling_at_dt"].items():
+        z = row["zmfs"]
+        lines.append(f"| {grp} | {row['columns']} | {row['scaled']} | "
+                     + (f"{g(z['min'])} / {g(z['p01'])} / {g(z['median'])} |" if z["n"] else "- |"))
+
+    hum = c["humidity"]
+    lines += ["", "## Moist to dry: |fu*(1+qv) - 1| on faces with plume flux", "",
+              "| Type | Plume | moist flux | faces | unweighted: median / p99 / max | weighted: median / p99 / max |",
+              "| --- " * 6 + "|"]
+    for grp, by_plume in hum["face"].items():
+        for plume, by_low in by_plume.items():
+            for label, row in by_low.items():
+                lines.append(f"| {grp} | {plume} | {label.replace('_', ' ')} | {row['unweighted']['n']} | "
+                             f"{triple(row['unweighted'])} | {triple(row['weighted'])} |")
+    lines += ["", "## Moist to dry: reconciled detrainment and entrainment over the column's largest moist flux", "",
+              "| Group | Plume | detrainment: median / p99 / max | entrainment: median / p99 / max |",
+              "| --- " * 4 + "|"]
+    for grp, by_plume in hum["reconcile"].items():
+        for plume, row in by_plume.items():
+            lines.append(f"| {grp} | {plume} | {triple(row['detrainment'])} | {triple(row['entrainment'])} |")
+    for name, block in hum["conversion"].items():
+        lines += l1_table(f"Moist to dry: tendency against {name.replace('_', ' ')} (relative L1 against production)",
+                          block["l1"])
+    lines += ["", "## Humidity terms against the 1 percent line (largest value)", "",
+              "| Term | Group | Of | largest | above 1 % |", "| --- " * 5 + "|"]
+    for t in hum["terms"]:
+        lines.append(f"| {t['term']} | {t['group']} | {t['of']} | {t['largest']:.4g} | "
+                     f"{'yes' if t['above_line'] else 'no'} |")
+    lines += ["", "## Uniform and zero species", "", "| Variant | uniform: largest abs(R)*dt_x/q | zero: largest "
+              "abs(R) |", "| --- | --- | --- |"]
+    for name, row in c["uniform_and_zero"].items():
+        lines.append(f"| {name} | {row['uniform_largest_change_over_q']:.3g} | {row['zero_largest_tendency']:.3g} |")
+    lines += [""] + [f"FINDING: {f}" for f in c["findings"]]
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("capture_dir")
     parser.add_argument("--json", required=True, type=Path)
     parser.add_argument("--dt", type=float, default=720.0, help="model time step [s] (default 720)")
+    parser.add_argument("--measure", action="store_true",
+                        help="write the measurements against cuctracer and of moist to dry instead of the census")
     args = parser.parse_args(argv)
+    if args.measure:
+        c = measure(args.capture_dir, args.dt)
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(c, indent=1, default=int) + "\n")
+        print(measurement_tables(c))
+        print(f"\nmeasurements of {c['columns']} columns written to {args.json}")
+        return 1 if c["findings"] else 0
     summaries = [dict(nr.summary(column), **plume_water(column))
                  for column in nr.iter_capture(args.capture_dir, args.dt)]
     c = census(summaries, args.capture_dir, args.dt)
