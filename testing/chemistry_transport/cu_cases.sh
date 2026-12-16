@@ -70,6 +70,13 @@ if not init.is_file():
 tables = sorted(p for p in model_dir.iterdir() if p.name.endswith('.TBL') or 'DATA' in p.name)
 if not any(p.name == 'RRTMG_LW_DATA.DBL' for p in tables):
     sys.exit(f'stage: no physics tables beside the model in {model_dir}')
+partition = case_root / 'x1.40962.graph.info.part.8'
+if not partition.is_file():
+    sys.exit(f'stage: no partition file: {partition}')
+try:
+    mechanism = (case_root / 'inert.yaml').read_bytes()
+except OSError as exc:
+    sys.exit(f'stage: cannot read the mechanism: {exc}')
 
 physics = [
     ('config_sst_update', 'false'),
@@ -193,10 +200,10 @@ run.mkdir()
 (run / 'stream_list.atmosphere.output').write_text(
     '\n'.join(['xtime', 'scalars', 'rainc', 'rainnc', 'theta', 'rho']) + '\n')
 
-(run / 'inert.yaml').write_bytes((case_root / 'inert.yaml').read_bytes())
+(run / 'inert.yaml').write_bytes(mechanism)
 os.symlink(model, run / 'atmosphere_model')
 os.symlink(init, run / 'init.nc')
-os.symlink(case_root / 'x1.40962.graph.info.part.8', run / 'x1.40962.graph.info.part.8')
+os.symlink(partition, run / 'x1.40962.graph.info.part.8')
 for path in tables:
     os.symlink(path.resolve(), run / path.name)
 (run / 'stage.txt').write_text(''.join(f'{arg}\n' for arg in sys.argv[4:]) +
@@ -206,11 +213,8 @@ PY
 
 run_model() {
     # run_model CASE: runs run_root/CASE on eight ranks and returns the model's exit status;
-    # run-time.txt records the wall-clock time.
-    local case_dir=$run_root/$1
-    set +e
-    (cd "$case_dir" && /usr/bin/time -v -o run-time.txt mpiexec -n 8 ./atmosphere_model > run.out 2>&1)
-    local rc=$?
-    set -e
+    # run-time.txt records the wall-clock time. The caller's shell options are left as they are.
+    local case_dir=$run_root/$1 rc=0
+    (cd "$case_dir" && /usr/bin/time -v -o run-time.txt mpiexec -n 8 ./atmosphere_model > run.out 2>&1) || rc=$?
     return $rc
 }

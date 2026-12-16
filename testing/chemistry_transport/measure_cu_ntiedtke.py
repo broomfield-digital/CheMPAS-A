@@ -26,8 +26,10 @@ Writes the census to OUT and its tables (markdown) to standard output:
   - the plume-water convention: where export index 2 lies below a plume's departure level, the scheme leaves the
     environment's half-level humidity in the plume array, and on that face it is the humidity of layer 3. By
     type, the faces at export index 2 on which qtu (and, on faces with downdraft flux, qtd) equals the specific
-    humidity qv(3)/(1+qv(3)) within 4e-16 relative, and on which it equals the mixing ratio qv(3). A match to the
-    mixing ratio, or no match to the specific humidity, is a finding;
+    humidity qv(3)/(1+qv(3)) within 4e-16 relative, and on which it equals the mixing ratio qv(3) but not the
+    specific humidity (where qv(3) is nearly 0 the two agree within the tolerance, and the face counts as
+    specific). A match to the mixing ratio is a finding; so is a plume with faces at export index 2 none of which
+    matches the specific humidity, and, reported apart, a plume with no face there to check;
   - faces with flux below the scheme's least flux, 1e-10 kg m-2 s-1, by type and plume (a count: there the
     scheme divides the water flux by 1e-10, not by the flux, so the plume water means nothing);
   - exported detrainment in a layer that touches no face with that plume's flux, which the adapter drops
@@ -105,8 +107,9 @@ def equal_within(q, ref):
 
 def plume_water(column):
     """What the plume-water rows need of one captured column: the faces with flux and zero plume water, as
-    (plume, export index); at export index 2, (equals qv(3)/(1+qv(3)), equals qv(3)) for qtu, and for qtd where
-    there is downdraft flux (else None); and the faces with flux below 1e-10, by plume."""
+    (plume, export index); at export index 2, (equals qv(3)/(1+qv(3)), equals qv(3) and not qv(3)/(1+qv(3)))
+    for qtu, and for qtd where there is downdraft flux (else None); and the faces with flux below 1e-10, by
+    plume."""
     c = column
     flux = {"updraft": c.mfu > 0, "downdraft": c.mfd < 0}
     water = {"updraft": c.qtu, "downdraft": c.qtd}
@@ -116,8 +119,10 @@ def plume_water(column):
         k = CONVENTION_INDEX - 1                         # export index 2 in a 0-based array; layer 3 is k + 1
         mixing = float(c.qv[k + 1])
         specific = mixing / (1.0 + mixing)
-        convention = {plume: (equal_within(water[plume][k], specific), equal_within(water[plume][k], mixing))
-                      for plume in PLUMES}
+        convention = {}
+        for plume in PLUMES:
+            is_specific = equal_within(water[plume][k], specific)
+            convention[plume] = (is_specific, equal_within(water[plume][k], mixing) and not is_specific)
         if not flux["downdraft"][k]:
             convention["downdraft"] = None
     weak = {"updraft": c.mfu, "downdraft": -c.mfd}
@@ -125,9 +130,10 @@ def plume_water(column):
                 below_least_flux={plume: int(np.sum(flux[plume] & (weak[plume] < LEAST_FLUX))) for plume in PLUMES})
 
 
-def detrainment_outside(column):
+def outside_layers(column):
     """The layers of one captured column with exported detrainment outside the plume, as (plume, layer k from the
-    ground, side, layers from the face, detrainment); side and layers from the face as in the module docstring."""
+    ground, side, layers from the face, detrainment); side and layers from the face as in the module docstring. The
+    raw arrays are scanned by ntiedtke_reference.detrainment_outside."""
     c = column
     found = []
     for plume, flux, amounts in zip(PLUMES, (c.mfu > 0, c.mfd < 0),
@@ -296,9 +302,12 @@ def census(summaries, capture_dir, dt):
         if counts["mixing_ratio"]:
             findings.append(f"{plume} plume water equals the mixing ratio {convention['mixing_ratio']} on "
                             f"{counts['mixing_ratio']} faces at export index {CONVENTION_INDEX}")
-        if not counts["specific"]:
-            findings.append(f"{plume} plume water equals the specific humidity {convention['specific']} on no face "
-                            f"at export index {CONVENTION_INDEX}")
+        if not counts["faces"]:
+            findings.append(f"no {plume} face at export index {CONVENTION_INDEX} to check the plume-water "
+                            f"convention on")
+        elif not counts["specific"]:
+            findings.append(f"{plume} plume water equals the specific humidity {convention['specific']} on none of "
+                            f"its {counts['faces']} faces at export index {CONVENTION_INDEX}")
     down = sum(row["downdraft"] for row in out["detrainment_outside"]["columns_by_type_and_plume"].values())
     if down:
         findings.append(f"{down} columns with downdraft detrainment in a layer that touches no face with downdraft "
@@ -392,7 +401,7 @@ def tables(c):
     cv = c["plume_water_convention"]
     lines += ["", f"## Plume-water convention at export index {cv['export_index']} (face {cv['export_index'] + 1})",
               "", f"| Plume | Type | faces | equal to {cv['specific']} within {cv['rtol']:g} | "
-                  f"equal to {cv['mixing_ratio']} within {cv['rtol']:g} |", "| --- " * 5 + "|"]
+                  f"equal to {cv['mixing_ratio']} and not to {cv['specific']} |", "| --- " * 5 + "|"]
     for plume in PLUMES:
         for name, row in cv[plume].items():
             lines.append(f"| {plume} | {name} | {row['faces']} | {row['specific']} | {row['mixing_ratio']} |")
@@ -439,7 +448,7 @@ FLUX_SETS = ("plume", "none", "environment", "mixing_ratio", "moist")
 SWITCHES = {
     "entering": (nr.Variant(detrain="entering"), "plume", "all"),
     "above": (nr.Variant(compensate="above"), "plume", "downdraft"),
-    "moist": (nr.Variant(coordinates="moist"), "moist", "all"),
+    "moist": (nr.Variant(), "moist", "all"),
     "masks": (nr.Variant(masks=True), "plume", "all"),
     "lowest": (nr.Variant(lowest=True), "plume", "downdraft"),
     "least_flux": (nr.Variant(least_flux=True), "plume", "all"),
@@ -799,7 +808,7 @@ def main(argv=None):
         print(measurement_tables(c))
         print(f"\nmeasurements of {c['columns']} columns written to {args.json}")
         return 1 if c["findings"] else 0
-    summaries = [dict(nr.summary(column), **plume_water(column), **detrainment_outside(column))
+    summaries = [dict(nr.summary(column), **plume_water(column), **outside_layers(column))
                  for column in nr.iter_capture(args.capture_dir, args.dt)]
     c = census(summaries, args.capture_dir, args.dt)
     args.json.parent.mkdir(parents=True, exist_ok=True)

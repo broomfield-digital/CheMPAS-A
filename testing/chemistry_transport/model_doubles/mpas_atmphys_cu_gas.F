@@ -8,10 +8,14 @@
 !   capture    enabled but never active (no column is transported): the convection driver stores new Tiedtke's
 !              exports of every column, and at the refreshes listed in CHEMPAS_TEST_CU_CAPTURE (ordinals counted
 !              from 1, comma-separated) each rank appends the raw exports of its columns with ktype /= 0 to
-!              cu_capture.NNNN.bin (NNNN its MPI rank). The file is created empty at init.
+!              cu_capture.NNNN.bin (NNNN its MPI rank). The file is created empty at init: a run started again
+!              in the same directory, a restart included, replaces the earlier capture, and counts its refresh
+!              ordinals from 1 again.
 !   otherwise  disabled (the production behaviour before a scheme exports plumes)
 !check_realized_increment.py predicts the realized increments of source and plume independently, applying this leg
 !after the PBL double's. The double stores no operator, so its plume census is zero in every mode.
+!The double is not thread-safe: the capture's buffers and counters are module variables updated without
+!synchronization, and nothing checks the number of threads. build_model.sh builds it with OPENMP=false.
 !
 !Capture file: unformatted stream, big-endian (the build's -fconvert). For each listed refresh, a header
 !   int32 ordinal, nz, ncolumns;  real64 time (model time of the convection call [s])
@@ -119,6 +123,7 @@
  refreshes = 0
 
  write(capture_file,'(a,i4.4,a)') 'cu_capture.',block%domain%dminfo%my_proc_id,'.bin'
+!status='replace': a capture left in this directory by an earlier run, or by the run being restarted, is lost
  open(newunit=unit,file=trim(capture_file),access='stream',form='unformatted',status='replace',action='write', &
       iostat=status)
  if(status == 0) close(unit,iostat=status)

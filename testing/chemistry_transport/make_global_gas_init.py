@@ -65,20 +65,24 @@ def write_gas_init(source, output, zero=None):
 
 def _write_gases(output, source, zero):
     with Dataset(output, "r+") as ds:
-        assert ds["qv"].dtype == np.float64, f"{source} is not double precision (qv is {ds['qv'].dtype})"
+        if ds["qv"].dtype != np.float64:
+            raise ValueError(f"{source} is not double precision (qv is {ds['qv'].dtype})")
         zgrid = np.asarray(ds["zgrid"][:], dtype=np.float64)
-        assert ds["zgrid"].dimensions == ("nCells", "nVertLevelsP1"), ds["zgrid"].dimensions
+        if ds["zgrid"].dimensions != ("nCells", "nVertLevelsP1"):
+            raise ValueError(f"{source}: zgrid has dimensions {ds['zgrid'].dimensions}, not (nCells, nVertLevelsP1)")
         z = 0.5 * (zgrid[:, :-1] + zgrid[:, 1:]) - zgrid[:, :1]
         shape = (len(ds.dimensions["Time"]), len(ds.dimensions["nCells"]), len(ds.dimensions["nVertLevels"]))
-        assert shape[0] >= 1 and z.shape == shape[1:], (z.shape, shape)
+        if not (shape[0] >= 1 and z.shape == shape[1:]):
+            raise ValueError(f"{source}: zgrid gives layers {z.shape}, the file (Time, nCells, nVertLevels) {shape}")
         profiles = gas_profiles(z)
         if zero is not None:
             profiles[zero] = np.zeros_like(z)
         for name in GASES:
             if name in ds.variables:
                 var = ds[name]
-                assert var.dimensions == ("Time", "nCells", "nVertLevels"), (name, var.dimensions)
-                assert var.dtype == np.float64, (name, var.dtype)
+                if var.dimensions != ("Time", "nCells", "nVertLevels") or var.dtype != np.float64:
+                    raise ValueError(f"{source}: {name} exists with dimensions {var.dimensions} and type {var.dtype}, "
+                                     f"not (Time, nCells, nVertLevels) and float64")
             else:
                 var = ds.createVariable(name, "f8", ("Time", "nCells", "nVertLevels"))
             var.units = "kg kg^{-1}"
@@ -170,7 +174,7 @@ def self_test():
             ds.createVariable("qv", "f4", ("Time", "nCells", "nVertLevels"))[:] = np.full((1, 3, 4), 0.01)
         try:
             run([str(single), str(tmp / "from-single.nc")])
-        except AssertionError as exc:
+        except ValueError as exc:
             assert "not double precision" in str(exc), exc
         else:
             raise AssertionError("a single-precision init is refused")

@@ -37,6 +37,7 @@ module ntiedtke_column
       real(RKIND), dimension(ncol,kme,1) :: rthcuten, rqvcuten, rqccuten, rqicuten, rucuten, rvcuten
       logical, dimension(ncol,1) :: cu_act_flag
       integer :: errflg
+      character(len=256) :: errmsg
    end type wrapper_output
 
    ! cu_ntiedtke_run's own outputs, in the scheme's orientation (jk = 1 at the top)
@@ -97,6 +98,10 @@ contains
             tv = set%t(i,k,1)*(1.0_RKIND + 0.608_RKIND*set%qv(i,k,1))
             set%p(i,k,1) = set%pint(i,k,1)*exp(-g*(zl(k) - zi(k))/(rd*tv))
             set%pint(i,k+1,1) = set%pint(i,k,1)*exp(-g*(zi(k+1) - zi(k))/(rd*tv))
+            ! This density counts the vapour twice: p/(rd*tv) is already the moist density, and the factor
+            ! (1+qv) adds it again (up to about 2 percent). Only cu_ntiedtke_pre_run reads it, for the pressure
+            ! velocity dot = -0.5*grav*rho*(w(k)+w(k+1)) (physics_wrf/cu_ntiedtke_pre.F), which it makes as much
+            ! stronger. rho*dz is not the layer mass: derive no layer mass from it.
             set%rho(i,k,1) = set%p(i,k,1)/(rd*tv)*(1.0_RKIND + set%qv(i,k,1))
             set%exner(i,k,1) = (set%p(i,k,1)/p0)**(rd/cp)
             set%dz(i,k,1) = zi(k+1) - zi(k)
@@ -137,7 +142,6 @@ contains
       integer, dimension(:,:), allocatable, intent(inout), optional :: ktype_gas
       real(RKIND), dimension(:,:,:), allocatable, intent(inout), optional :: mfu_gas, mfd_gas, detru_gas, &
                                                                             detrd_gas, qtu_gas, qtd_gas
-      character(len=256) :: errmsg
 
       out%raincv = sentinel
       out%pratec = sentinel
@@ -160,7 +164,7 @@ contains
                               qtd_gas=qtd_gas, &
                               ids=1, ide=ncol+1, jds=1, jde=2, kds=1, kde=kme, ims=1, ime=ncol, jms=1, jme=1, &
                               kms=1, kme=kme, its=1, ite=ncol, jts=1, jte=1, kts=1, kte=nz, &
-                              errmsg=errmsg, errflg=out%errflg)
+                              errmsg=out%errmsg, errflg=out%errflg)
    end subroutine run_wrapper
 
    subroutine run_direct(set, out, ldcum, lddraf, kctype, kcbot, kctop, kdtop, pmfu, pmfd, pmfu_detr, pmfd_detr, &

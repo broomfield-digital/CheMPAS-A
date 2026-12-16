@@ -26,6 +26,8 @@
 #     line with the intended T/F values, hourly history and the restart file with every value
 #     finite;
 #   - off: with BASE_RUN, every variable of history.nc and of the restart file bitwise equal to it;
+#     without it, the comparison is recorded as not made (ledger status not-made), and the summary
+#     lists it as not made, neither passed nor failed;
 #   - cu and cu-ysu: every variable but the gases bitwise equal to off; qNO2 (uniform) equal to off
 #     within atol 1e-20, rtol 1e-12; qNO and qO3 different from off by more than 1e-3 relative
 #     somewhere, located; each gas nonnegative to roundoff; the CU budget (and the PBL budget in
@@ -140,7 +142,9 @@ run_check off 6 F F "${ysu[@]}"
 if [[ -n "$base_run" ]]; then
     check off base-off pair "$run_root/off" "$base_run" --label base-off --all-fields
 else
-    echo "SKIP off: no BASE_RUN given; the disabled path is not compared with the base model's run"
+    # recorded as not made, so that the summary lists it and cannot read as a pass of it
+    printf 'off\tbase-off\tnot-made\n' >> "$run_root/checks/ledger.tsv"
+    echo "NOT MADE off: no BASE_RUN given; the disabled path was not compared with the base model's run"
 fi
 echo "== cu"
 run_check cu 6 F T "${ysu[@]}" --nonnegative --budget CU

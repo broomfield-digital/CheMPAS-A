@@ -35,7 +35,8 @@ Checks on the lines of --process (PBL by default):
   - with --min-q, qmin >= that floor.
 
 Checks on the census lines, with --process CU:
-  - every step with CU budget lines has exactly one census line;
+  - every step with CU budget lines has exactly one census line, and every
+    census line is at a step with CU budget lines;
   - with --expect-types, each of deep, shallow and mid-level convection is
     counted on at least one census line of the run;
   - with --max-closed N, no census line counts more than N closures.
@@ -108,6 +109,9 @@ def check_census(census, steps, args):
         n = sum(abs(s - t) <= TIME_TOL for s in times)
         if n != 1:
             failures.append(f"t={t:g}: {n} census lines, expected one")
+    for t in times:
+        if not any(abs(s - t) <= TIME_TOL for s in steps):
+            failures.append(f"t={t:g}: a census line at a time with no CU budget lines")
     for option, wanted in (("--expect-types", args.expect_types), ("--max-closed", args.max_closed is not None)):
         if wanted and not census:
             failures.append(f"{option}: no CU census lines in the log")

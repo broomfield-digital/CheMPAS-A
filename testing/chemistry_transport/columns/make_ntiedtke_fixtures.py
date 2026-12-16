@@ -49,9 +49,11 @@ Each fixture is written to ntiedtke_<name>.txt:
     kcbot kctop kdtop lddraf   (counted from the top; lddraf 1 or 0)
     production tendency rows at dt_x [s-1] (nt lines)
     cuctracer variant tendency rows at dt_x [s-1] (nt lines)
-Running it twice on the same capture gives byte-identical files.
+Running it twice on the same capture gives byte-identical files, and fixture() gives each file again from the
+inputs it holds (parse_fixture), with no capture.
 """
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -145,11 +147,15 @@ def rows(a):
     return [" ".join(f"{v:.17e}" for v in r) for r in np.atleast_2d(a)]
 
 
-def fixture(name, rule, s, column):
+def fixture(name, rule, column, expect=None):
+    """(text, nsub, courant) of the fixture of a captured column. expect, the column's summary when given, must
+    give the same nsub and Courant number."""
     analysis = nr.analyze(column)
     q0 = nr.species(column.nz)
     nsub, ref, courant = nr.reference(analysis, q0)
-    assert nsub == s["nsub"] and float(courant) == s["courant"], name
+    if expect is not None and (nsub != expect["nsub"] or float(courant) != expect["courant"]):
+        raise ValueError(f"{name}: nsub {nsub} and courant {float(courant)!r} differ from the census's "
+                         f"{expect['nsub']} and {expect['courant']!r}")
     closures = "; ".join(f"{plume} layer {k} raised {float(r):.3e}" for plume, found in
                          (("updraft", analysis.plumes.closed_up), ("downdraft", analysis.plumes.closed_down))
                          for k, r in found) or "none"
@@ -188,6 +194,32 @@ def cross_check(name, column, analysis, q0, courant):
             + rows(production) + rows(variant))
 
 
+COMMENT = re.compile(r"# new Tiedtke fixture '(?P<name>[^']+)': (?P<rule>.+) \(capture rank (?P<rank>\d+) refresh "
+                     r"(?P<ordinal>\d+) t = (?P<time>\S+) s local cell (?P<iCell>\d+)\); ktype (?P<ktype>\d+) ")
+
+
+def parse_fixture(text):
+    """(name, rule, column) of a fixture's text: the inputs it was made from, which fixture() turns into the same
+    text."""
+    lines = text.splitlines()
+    found = COMMENT.match(lines[0]) if lines else None
+    if found is None:
+        raise ValueError("the first line is not a new Tiedtke fixture's comment")
+    nz, nt, _, ktype = (int(v) for v in lines[1].split())
+    if len(lines) < 3 + 9 + 2 * nt:
+        raise ValueError(f"{found['name']}: {len(lines)} lines, too few for its inputs")
+    arrays = [np.array([float(v) for v in line.split()]) for line in lines[3:12]]
+    if [a.size for a in arrays] != [nz, nz + 1] + [nz] * 7:
+        raise ValueError(f"{found['name']}: an input line does not have nz = {nz} values (nz+1 for p)")
+    m_d, p, mfu, mfd, detru, detrd, qtu, qtd, qv = arrays
+    if int(found["ktype"]) != ktype:
+        raise ValueError(f"{found['name']}: ktype {found['ktype']} in the comment and {ktype} on line 2")
+    column = nr.Column(rank=int(found["rank"]), ordinal=int(found["ordinal"]), time=float(found["time"]),
+                       iCell=int(found["iCell"]), ktype=ktype, dt=float(lines[2]), mfu=mfu, mfd=mfd, detru=detru,
+                       detrd=detrd, qtu=qtu, qtd=qtd, qv=qv, m_d=m_d, p=p)
+    return found["name"], found["rule"], column
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("capture_dir")
@@ -206,9 +238,9 @@ def main(argv=None):
         print("no accepted column has a closure: no largest_closure fixture")
     args.outdir.mkdir(parents=True, exist_ok=True)
     for name, rule, s in chosen:
-        text, nsub, courant = fixture(name, rule, s, columns[key(s)])
-        if name == "shallow_max_courant":
-            assert nsub >= 5, f"the shallow column with the largest Courant number takes {nsub} < 5 substeps"
+        text, nsub, courant = fixture(name, rule, columns[key(s)], expect=s)
+        if name == "shallow_max_courant" and nsub < 5:
+            raise ValueError(f"the shallow column with the largest Courant number takes {nsub} < 5 substeps")
         (args.outdir / f"ntiedtke_{name}.txt").write_text(text)
         print(f"wrote ntiedtke_{name}.txt: rank {s['rank']} refresh {s['ordinal']} cell {s['iCell']}, "
               f"ktype {s['ktype']}, courant {float(courant):.6f}, nsub {nsub}")
@@ -218,7 +250,7 @@ def main(argv=None):
             print("no accepted column has detrainment outside the plume: no detrainment_outside fixture")
             return
         rule, s, column = outside
-        text, nsub, courant = fixture("detrainment_outside", rule, s, column)
+        text, nsub, courant = fixture("detrainment_outside", rule, column, expect=s)
         (args.outdir / "ntiedtke_detrainment_outside.txt").write_text(text)
         print(f"wrote ntiedtke_detrainment_outside.txt: rank {s['rank']} refresh {s['ordinal']} cell {s['iCell']}, "
               f"ktype {s['ktype']}, courant {float(courant):.6f}, nsub {nsub}")

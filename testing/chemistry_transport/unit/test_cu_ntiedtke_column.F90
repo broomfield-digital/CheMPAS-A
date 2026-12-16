@@ -34,7 +34,7 @@ program test_cu_ntiedtke_column
    real(kind=RKIND), allocatable :: Mu(:,:), Du(:,:), Nd(:,:), Dd(:,:), Eu(:,:), Ed(:,:)
    real(kind=RKIND) :: dt, worst, worst_1000, agreement, uniform, floor_margin, floor_value, scale
    integer :: ic, n, nz, nt, nsub_ref, ktype, nclosed_ref, nclosed, nsub, step, status, counts(5)
-   logical :: ok, ok_op, ok_store
+   logical :: ok, ok_op, ok_store, ok_plumes, ok_column
 
    call get_environment_variable('CHEMPAS_UNIT_COLUMNS', dir, status=status)
    call check(status == 0, 'fixture directory is set (CHEMPAS_UNIT_COLUMNS)')
@@ -67,11 +67,11 @@ program test_cu_ntiedtke_column
 
       ! The stored operator is the adapter's plumes through cu_gas_operator: pbl_edmf_column on them gives the
       ! number of substeps, and cu_gas_apply must give its result bitwise.
-      call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu, Du, Nd, Dd, nclosed, ok)
+      call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu, Du, Nd, Dd, nclosed, ok_plumes)
       call cu_gas_operator(Mu, Du, Nd, Dd, Eu, Ed, ok_op)
       qd = q0
-      call pbl_edmf_column(dt, m_d, Mu, Eu, Nd, Ed, qd, nsub, ok)
-      call check(ok .and. ok_op .and. nclosed == nclosed_ref .and. nsub == nsub_ref, &
+      call pbl_edmf_column(dt, m_d, Mu, Eu, Nd, Ed, qd, nsub, ok_column)
+      call check(ok_plumes .and. ok_op .and. ok_column .and. nclosed == nclosed_ref .and. nsub == nsub_ref, &
                  trim(cases(ic))//': substeps match the reference')
       ! the largest Courant numbers of the case are in shallow columns: this one must substep heavily
       if (trim(cases(ic)) == 'shallow_max_courant') &
@@ -145,37 +145,54 @@ program test_cu_ntiedtke_column
 
 contains
 
+   ! A fixture that cannot be opened, is short or does not parse gives found = .false. and a message.
    subroutine read_case(path, found)
       character(len=*), intent(in) :: path
       logical, intent(out) :: found
+      character(len=256) :: msg
       integer :: u, row, ios, i
 
       if (allocated(m_d)) deallocate(m_d, p, mfu, mfd, detru, detrd, qtu, qtd, qv, q0, qref, Mu, Du, Nd, Dd, Eu, Ed)
-      open(newunit=u, file=path, status='old', action='read', iostat=ios)
+      msg = ''
+      open(newunit=u, file=path, status='old', action='read', iostat=ios, iomsg=msg)
       found = ios == 0
-      if (.not. found) return
-      read(u, '(a)') comment
-      read(u, *) nz, nt, nsub_ref, ktype
-      read(u, *) dt
-      allocate(m_d(nz), p(nz+1), mfu(nz), mfd(nz), detru(nz), detrd(nz), qtu(nz), qtd(nz), qv(nz))
-      allocate(q0(nt,nz), qref(nt,nz))
-      allocate(Mu(nz+1,1), Du(nz,1), Nd(nz+1,1), Dd(nz,1), Eu(nz,1), Ed(nz,1))
-      read(u, *) m_d
-      read(u, *) p
-      read(u, *) mfu
-      read(u, *) mfd
-      read(u, *) detru
-      read(u, *) detrd
-      read(u, *) qtu
-      read(u, *) qtd
-      read(u, *) qv
+      if (.not. found) then
+         write(*,'(a)') 'read_case: '//trim(path)//': '//trim(msg)
+         return
+      end if
+      read(u, '(a)', iostat=ios, iomsg=msg) comment
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) nz, nt, nsub_ref, ktype
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) dt
+      if (ios == 0 .and. (nz < 1 .or. nt < 1)) then
+         ios = -1
+         msg = 'nz and nt must be positive'
+      end if
+      if (ios == 0) then
+         allocate(m_d(nz), p(nz+1), mfu(nz), mfd(nz), detru(nz), detrd(nz), qtu(nz), qtd(nz), qv(nz))
+         allocate(q0(nt,nz), qref(nt,nz))
+         allocate(Mu(nz+1,1), Du(nz,1), Nd(nz+1,1), Dd(nz,1), Eu(nz,1), Ed(nz,1))
+         read(u, *, iostat=ios, iomsg=msg) m_d
+      end if
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) p
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) mfu
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) mfd
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) detru
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) detrd
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) qtu
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) qtd
+      if (ios == 0) read(u, *, iostat=ios, iomsg=msg) qv
       do row = 1, nt
-         read(u, *) q0(row,:)
+         if (ios == 0) read(u, *, iostat=ios, iomsg=msg) q0(row,:)
       end do
       do row = 1, nt
-         read(u, *) qref(row,:)
+         if (ios == 0) read(u, *, iostat=ios, iomsg=msg) qref(row,:)
       end do
       close(u)
+      found = ios == 0
+      if (.not. found) then
+         write(*,'(a)') 'read_case: '//trim(path)//': '//trim(msg)
+         return
+      end if
       ! the closures the reference's adapter made, stated in the comment as "nclosed N"
       i = index(comment, 'nclosed ')
       found = i > 0
@@ -183,6 +200,7 @@ contains
          read(comment(i+8:), *, iostat=ios) nclosed_ref
          found = ios == 0
       end if
+      if (.not. found) write(*,'(a)') 'read_case: '//trim(path)//': the comment does not state "nclosed N"'
    end subroutine read_case
 
    ! The export has detrainment in a layer that touches no face with that plume's flux. Layer k lies between faces

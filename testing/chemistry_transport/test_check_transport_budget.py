@@ -179,6 +179,12 @@ def test_two_census_lines_in_one_step_fail():
     assert any("census" in f and "t=0" in f for f in failures), failures
 
 
+def test_census_at_a_time_without_cu_budget_lines_fails():
+    # a census line at t = 2160, after the last step with CU budget lines (t = 1440)
+    failures, _ = run(cu_log() + census(2160.0, deep=1) + "\n", "--process", "CU")
+    assert failures == ["t=2160: a census line at a time with no CU budget lines"], failures
+
+
 def test_census_ignored_for_pbl():
     text = log() + census(0.0, deep=1) + "\n"
     failures, _ = run(text, "--expect-gases", "3", "--expect-steps", "3")

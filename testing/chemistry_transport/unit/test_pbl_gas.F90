@@ -82,6 +82,15 @@ program test_pbl_gas
    call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', .true., 2, supported, reason)
    call check(.not. supported .and. index(reason, 'OpenMP') > 0, &
               'YSU with new Tiedtke and two OpenMP threads is rejected for the threads')
+   ! the order of the reasons: the surface layer before the pair, the convective option before the threads
+   call pbl_gas_capability('bl_mynn', 'off', 'none', 'cu_ntiedtke', .true., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'surface layer') > 0 .and. &
+              index(reason, 'bl_ysu with cu_ntiedtke') == 0, &
+              'MYNN with new Tiedtke and no surface layer is rejected for the surface layer, before the pair')
+   call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', .false., 2, supported, reason)
+   call check(.not. supported .and. index(reason, 'config_micm_convective_transport = .true.') > 0 .and. &
+              index(reason, 'OpenMP') == 0, &
+              'YSU with new Tiedtke, the convective option off and two threads is rejected for the option first')
 
    ! Operator cache.
    call check(.not. pbl_gas_active(1), 'no column is active before the cache exists')

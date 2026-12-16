@@ -32,7 +32,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 gocart=$HOME/Data/MPAS-GOCART2G
 inputs=$gocart/inputs
-test -x "$init_model"
+if [[ ! -x "$init_model" ]]; then
+    echo "The init model is not an executable file: $init_model" >&2
+    exit 2
+fi
 if [[ -z ${NETCDF:-} ]]; then
     echo "NETCDF is not set: source the toolchain's environment.sh first" >&2
     exit 2

@@ -92,16 +92,17 @@ nobounds=(bl_mynn_subroutines.F90)
 # These tests give NaN to code that must never compare it, so with gfortran they are built to stop on an
 # invalid floating-point operation, which an ordered comparison with a NaN raises.
 fpe_trap=(test_cu_gas)
+# compile SOURCE TEST: compile one source file for the test TEST
 compile() {
-    local flags=$FFLAGS
-    if [[ " ${nobounds[*]} " == *" $(basename "$1") "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
+    local src=$1 for_test=$2 flags=$FFLAGS
+    if [[ " ${nobounds[*]} " == *" $(basename "$src") "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
         flags="$FFLAGS -fcheck=all,no-bounds"
     fi
-    if [[ " ${fpe_trap[*]} " == *" $name "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
+    if [[ " ${fpe_trap[*]} " == *" $for_test "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
         flags="$flags -ffpe-trap=invalid"
     fi
     # shellcheck disable=SC2086
-    $FC $CPPFLAGS $flags -c "$1" $CPPINCLUDES -I"$framework" -I.
+    $FC $CPPFLAGS $flags -c "$src" $CPPINCLUDES -I"$framework" -I.
 }
 
 failed=0
@@ -109,24 +110,24 @@ for name in "${tests[@]}"; do
     mkdir "$work/$name"
     cd "$work/$name"
     for src in "${support[@]}"; do
-        compile "$src"
+        compile "$src" "$name"
     done
     for src in "${sources[@]}"; do
         double=$here/doubles/$name/$(basename "$src" .F).F90
         if [[ -f "$double" ]]; then
-            compile "$double"
+            compile "$double" "$name"
         else
-            compile "$src"
+            compile "$src" "$name"
         fi
     done
     for src in "${late_support[@]}"; do
-        compile "$src"
+        compile "$src" "$name"
     done
     if [[ -n "${test_support[$name]:-}" ]]; then
-        compile "${test_support[$name]}"
+        compile "${test_support[$name]}" "$name"
     fi
     objects=(*.o)
-    compile "$here/$name.F90"
+    compile "$here/$name.F90" "$name"
     # shellcheck disable=SC2086
     $FC $FFLAGS -o "$name" "$name.o" "${objects[@]}" \
         "$framework/libframework.a" "$esmf_time/libesmf_time.a" $LIBS

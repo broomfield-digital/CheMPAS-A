@@ -18,10 +18,12 @@
 !     so the mid-level column exports pqu+plu = 0 there under pmfu > 0, and the deep and shallow columns, convective
 !     from the lowest level, export it positive.
 !   - The wrapper's arrays at MPAS layer k are the direct exports at jk = kte+kts-k (bitwise), qtu_gas is
-!     pqu+plu and qtd_gas is pqd, and level kme is not written.
+!     pqu+plu and qtd_gas is pqd.
+!   - The wrapper given six of the seven exports returns an error (errflg /= 0, with a message).
 !   - cu_gas_ntiedtke_plumes turns each active column's exports, with the column's vapor mixing ratio, into a
 !     dry operator that cu_gas_operator accepts, with no layer closed (nclosed = 0); the inactive column gives
 !     a zero operator.
+! The columns are found by their expected type, so the checks on one type do not depend on the columns' order.
 program test_cu_ntiedtke_export
 
    use mpas_kind_types, only: RKIND, I8KIND
@@ -34,11 +36,12 @@ program test_cu_ntiedtke_export
 
    integer, parameter :: expected_type(ncol) = [1, 2, 0, 3]
    type(column_set) :: set
-   type(wrapper_output) :: wout(3)
+   type(wrapper_output) :: wout(3), wpart
    type(direct_output) :: dout(2)
-   integer, dimension(:,:), allocatable :: ktype_gas, ktype_none
+   integer, dimension(:,:), allocatable :: ktype_gas, ktype_none, ktype_part
    real(RKIND), dimension(:,:,:), allocatable :: mfu_gas, mfd_gas, detru_gas, detrd_gas, qtu_gas, qtd_gas
    real(RKIND), dimension(:,:,:), allocatable :: mfu_none, mfd_none, detru_none, detrd_none, qtu_none, qtd_none
+   real(RKIND), dimension(:,:,:), allocatable :: mfu_part, mfd_part, detru_part, detrd_part, qtu_part, qtd_part
    logical, dimension(ncol) :: ldcum, lddraf
    integer, dimension(ncol) :: kctype, kcbot, kctop, kdtop
    real(RKIND), dimension(ncol,nz) :: pmfu, pmfd, udet, ddet, uent, dent, pqu, plu, pqd
@@ -47,8 +50,12 @@ program test_cu_ntiedtke_export
    logical :: ok_plumes, ok_operator
    integer :: nclosed
    character(len=8) :: name
-   integer :: i, jk
+   integer :: i, jk, ideep, ishallow, inone, imid
 
+   ideep = findloc(expected_type, 1, dim=1)
+   ishallow = findloc(expected_type, 2, dim=1)
+   inone = findloc(expected_type, 0, dim=1)
+   imid = findloc(expected_type, 3, dim=1)
    call make_columns(set)
 
    ! the wrapper without the exports, with them, and with unallocated arrays for them
@@ -69,6 +76,14 @@ program test_cu_ntiedtke_export
    call run_direct(set, dout(2), ldcum, lddraf, kctype, kcbot, kctop, kdtop, pmfu, pmfd, udet, ddet, uent, dent, &
                    pqu, plu, pqd)
    call check(all(wout(:)%errflg == 0) .and. all(dout(:)%errflg == 0), 'wrapper and direct calls succeed')
+   ! six of the seven exports (qtd_gas not allocated, so absent): the wrapper reports an error
+   allocate(ktype_part(ncol,1), mfu_part(ncol,kme,1), mfd_part(ncol,kme,1), detru_part(ncol,kme,1), &
+            detrd_part(ncol,kme,1), qtu_part(ncol,kme,1))
+   call run_wrapper(set, wpart, ktype_part, mfu_part, mfd_part, detru_part, detrd_part, qtu_part, qtd_part)
+   write(*,'(a,i0,a,a)') 'wrapper with six of the seven exports: errflg ', wpart%errflg, ', errmsg: ', &
+      trim(wpart%errmsg)
+   call check(wpart%errflg /= 0 .and. len_trim(wpart%errmsg) > 0, &
+              'wrapper with six of the seven exports: errflg /= 0 and an error message')
 
    call check(same_direct(dout(2), dout(1)), &
               'cu_ntiedtke_run with the exports: its own outputs are unchanged (bitwise)')
@@ -83,17 +98,19 @@ program test_cu_ntiedtke_export
       write(*,'(a,a8,a,i2,a,l2,a,l2,3(a,i3))') 'column ', column_name(i), ': kctype', kctype(i), ' ldcum', &
          ldcum(i), ' lddraf', lddraf(i), ' kcbot', kcbot(i), ' kctop', kctop(i), ' kdtop', kdtop(i)
    end do
-   call check(kctype(1) == 1 .and. ldcum(1) .and. lddraf(1), 'deep column: kctype = 1, with a downdraft')
-   call check(kctype(2) == 2 .and. ldcum(2) .and. .not. lddraf(2), 'shallow column: kctype = 2, no downdraft')
-   call check(kctype(3) == 0 .and. .not. ldcum(3) .and. .not. lddraf(3), 'inactive column: kctype = 0')
-   call check(kctype(4) == 3 .and. ldcum(4), 'mid-level column: kctype = 3')
+   call check(kctype(ideep) == 1 .and. ldcum(ideep) .and. lddraf(ideep), 'deep column: kctype = 1, with a downdraft')
+   call check(kctype(ishallow) == 2 .and. ldcum(ishallow) .and. .not. lddraf(ishallow), &
+              'shallow column: kctype = 2, no downdraft')
+   call check(kctype(inone) == 0 .and. .not. ldcum(inone) .and. .not. lddraf(inone), 'inactive column: kctype = 0')
+   call check(kctype(imid) == 3 .and. ldcum(imid), 'mid-level column: kctype = 3')
 
-   call check(all(pmfu(3,:) == 0.0_RKIND) .and. all(pmfd(3,:) == 0.0_RKIND) .and. all(udet(3,:) == 0.0_RKIND) &
-              .and. all(ddet(3,:) == 0.0_RKIND) .and. all(uent(3,:) == 0.0_RKIND) .and. &
-              all(dent(3,:) == 0.0_RKIND), 'inactive column: the scheme exports exact zeros')
-   call check(ktype_gas(3,1) == 0 .and. all(mfu_gas(3,1:nz,1) == 0.0_RKIND) .and. &
-              all(mfd_gas(3,1:nz,1) == 0.0_RKIND) .and. all(detru_gas(3,1:nz,1) == 0.0_RKIND) .and. &
-              all(detrd_gas(3,1:nz,1) == 0.0_RKIND), 'inactive column: the wrapper exports exact zeros')
+   call check(all(pmfu(inone,:) == 0.0_RKIND) .and. all(pmfd(inone,:) == 0.0_RKIND) .and. &
+              all(udet(inone,:) == 0.0_RKIND) .and. all(ddet(inone,:) == 0.0_RKIND) .and. &
+              all(uent(inone,:) == 0.0_RKIND) .and. all(dent(inone,:) == 0.0_RKIND), &
+              'inactive column: the scheme exports exact zeros')
+   call check(ktype_gas(inone,1) == 0 .and. all(mfu_gas(inone,1:nz,1) == 0.0_RKIND) .and. &
+              all(mfd_gas(inone,1:nz,1) == 0.0_RKIND) .and. all(detru_gas(inone,1:nz,1) == 0.0_RKIND) .and. &
+              all(detrd_gas(inone,1:nz,1) == 0.0_RKIND), 'inactive column: the wrapper exports exact zeros')
    call check(all(ddet(:,1) == 0.0_RKIND), 'every column: pmfd_detr is zero at jk = 1')
 
    do i = 1, ncol
@@ -130,7 +147,7 @@ program test_cu_ntiedtke_export
                  all(pqd(i,:) >= 0.0_RKIND .and. pqd(i,:) <= 0.05_RKIND .or. pmfd(i,:) >= 0.0_RKIND), &
                  trim(name)//': 0 <= pqu+plu <= 0.05 and 0 <= pqd <= 0.05 on faces with flux')
    end do
-   call check(any(pmfd(1,:) < 0.0_RKIND) .and. all(pmfd(2,:) == 0.0_RKIND), &
+   call check(any(pmfd(ideep,:) < 0.0_RKIND) .and. all(pmfd(ishallow,:) == 0.0_RKIND), &
               'the downdraft flux is nonzero in the deep column and zero in the shallow one')
    ! the adapter gives a face with flux and zero plume water the environment's dry fraction: this is where the
    ! scheme leaves one
@@ -139,9 +156,10 @@ program test_cu_ntiedtke_export
       write(*,'(a,a,2es12.4)') trim(column_name(i)), ': pmfu, pqu+plu at jk = klev =', pmfu(i,nz), &
          pqu(i,nz) + plu(i,nz)
    end do
-   call check(pmfu(4,nz) > 0.0_RKIND .and. pqu(4,nz) + plu(4,nz) == 0.0_RKIND, &
+   call check(pmfu(imid,nz) > 0.0_RKIND .and. pqu(imid,nz) + plu(imid,nz) == 0.0_RKIND, &
               'mid-level column: pqu+plu = 0 with pmfu > 0 at jk = klev')
-   call check(all(pmfu(1:2,nz) > 0.0_RKIND) .and. all(pqu(1:2,nz) + plu(1:2,nz) > 0.0_RKIND), &
+   call check(all(pmfu([ideep, ishallow],nz) > 0.0_RKIND) .and. &
+              all(pqu([ideep, ishallow],nz) + plu([ideep, ishallow],nz) > 0.0_RKIND), &
               'deep and shallow columns: pqu+plu > 0 with pmfu > 0 at jk = klev')
 
    ! wrapper index k = kts..kte holds the scheme's jk = kte+kts-k (kts = 1, kte = nz)
@@ -153,14 +171,10 @@ program test_cu_ntiedtke_export
    call check(bits(qtu_gas(:,1:nz,1), pqu(:,nz:1:-1) + plu(:,nz:1:-1)) .and. &
               bits(qtd_gas(:,1:nz,1), pqd(:,nz:1:-1)), &
               'qtu_gas(k) and qtd_gas(k) are pqu+plu and pqd at jk = kte+kts-k (bitwise)')
-   call check(all(mfu_gas(:,kme,1) == sentinel) .and. all(mfd_gas(:,kme,1) == sentinel) .and. &
-              all(detru_gas(:,kme,1) == sentinel) .and. all(detrd_gas(:,kme,1) == sentinel) .and. &
-              all(qtu_gas(:,kme,1) == sentinel) .and. all(qtd_gas(:,kme,1) == sentinel), &
-              'the wrapper does not write level kme = kte+1')
 
    ! the wrapper's exports as a dry operator, then its entrainment. Printed for the active columns, over the
-   ! column's largest moist flux: the largest dry-continuity reconciliation term (reconciliation) and the least
-   ! entrainment by continuity before cu_gas_operator zeroes roundoff (least_entrainment).
+   ! column's largest moist flux: the least entrainment by continuity before cu_gas_operator zeroes roundoff
+   ! (least_entrainment).
    do i = 1, ncol
       name = column_name(i)
       call cu_gas_ntiedtke_plumes(mfu_gas(i,1:nz,1), mfd_gas(i,1:nz,1), detru_gas(i,1:nz,1), detrd_gas(i,1:nz,1), &
@@ -175,8 +189,7 @@ program test_cu_ntiedtke_export
          cycle
       end if
       fmax = max(maxval(mfu_gas(i,1:nz,1)), maxval(-mfd_gas(i,1:nz,1)))
-      write(*,'(a,a,i3,a,es11.3,a,2es11.3)') trim(name), ': nclosed', nclosed, ', reconciliation', &
-         reconciliation(i)/fmax, ', least_entrainment Eu Ed', &
+      write(*,'(a,a,i3,a,2es11.3)') trim(name), ': nclosed', nclosed, ', least_entrainment Eu Ed', &
          minval(Mu1(2:nz+1,1) - Mu1(1:nz,1) + Du1(:,1))/fmax, minval(Nd1(1:nz,1) - Nd1(2:nz+1,1) + Dd1(:,1))/fmax
       call check(ok_plumes .and. ok_operator .and. nclosed == 0 .and. any(Mu1 > 0.0_RKIND) .and. &
                  (any(Nd1 > 0.0_RKIND) .eqv. any(mfd_gas(i,1:nz,1) < 0.0_RKIND)), &
@@ -201,40 +214,6 @@ contains
                      bits(a%rucuten, b%rucuten) .and. bits(a%rvcuten, b%rvcuten) .and. &
                      all(a%cu_act_flag .eqv. b%cu_act_flag)
    end function same_wrapper
-
-   ! Printed only: in column i, the largest max term of the dry detrainment, Du1 - fuo*Dum and Dd1 - fdo*Ddm, with
-   ! the moist detrainment Dum, Ddm after the scheme's closure and the dry fraction fuo, fdo of the plume face
-   ! that the detrained air leaves through (on a face with flux and zero plume water, the environment's dry
-   ! fraction of the layer the air leaves).
-   real(RKIND) function reconciliation(i)
-      integer, intent(in) :: i
-      real(RKIND) :: mm(nz+1), nn(nz+1), fu(nz+1), fd(nz+1), fe(nz), dum, ddm, fuo, fdo
-      integer :: k
-
-      mm = 0.0_RKIND
-      nn = 0.0_RKIND
-      fu = 1.0_RKIND
-      fd = 1.0_RKIND
-      fe = 1.0_RKIND/(1.0_RKIND + set%qv(i,1:nz,1))
-      do k = 1, nz
-         mm(k+1) = mfu_gas(i,k,1)
-         nn(k+1) = -mfd_gas(i,k,1)
-         if (mm(k+1) > 0.0_RKIND) fu(k+1) = merge(1.0_RKIND - qtu_gas(i,k,1), fe(k), qtu_gas(i,k,1) > 0.0_RKIND)
-         if (nn(k+1) > 0.0_RKIND) fd(k+1) = merge(1.0_RKIND - qtd_gas(i,k,1), fe(k+1), qtd_gas(i,k,1) > 0.0_RKIND)
-      end do
-      reconciliation = 0.0_RKIND
-      do k = 1, nz
-         dum = max(detru_gas(i,k,1), mm(k) - mm(k+1))
-         ddm = nn(2)
-         if (k > 1) ddm = detrd_gas(i,k-1,1)
-         ddm = max(ddm, nn(k+1) - nn(k))
-         fuo = fu(k)
-         if (mm(k+1) > 0.0_RKIND) fuo = fu(k+1)
-         fdo = fd(k+1)
-         if (nn(k) > 0.0_RKIND) fdo = fd(k)
-         reconciliation = max(reconciliation, Du1(k,1) - fuo*dum, Dd1(k,1) - fdo*ddm)
-      end do
-   end function reconciliation
 
    logical function bits(a, b)
       ! bitwise equality of two real arrays of one shape

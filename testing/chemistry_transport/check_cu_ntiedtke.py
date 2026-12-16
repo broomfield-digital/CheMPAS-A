@@ -46,7 +46,10 @@ overwritten: the command then exits 2 before reading the run.
       Reads RUN_ROOT/checks/ledger.tsv (case, check and exit status per line), each check's JSON
       (RUN_ROOT/checks/CASE.CHECK.json) and the files in RUN_ROOT/provenance; prints a verdict per case and
       writes RUN_ROOT/summary.json and RUN_ROOT/summary.md. A case passes when it has checks and each of
-      them exited 0 and wrote its JSON with no failure. Exit status 0 only when every case passes.
+      them exited 0 and wrote its JSON with no failure. Exit status 0 only when every case passes. A ledger
+      line whose status is "not-made" records a check that was not made (the comparison of off with a base
+      run when no BASE_RUN is given): it is listed as not made, in summary.json ("not_made"), in the verdict
+      line and a section of summary.md, and on standard output, and it counts as neither passed nor failed.
   --self-test
       Every comparison on synthetic runs, logs and ledgers that should pass and that should fail.
 
@@ -73,6 +76,7 @@ GASES = ("qNO", "qNO2", "qO3")
 NGASES = len(GASES)
 START = datetime(2024, 10, 15)
 DT = 720.0                               # config_dt [s]
+NOT_MADE = "not-made"                    # ledger status of a check that was not made
 DIFFER_MIN_REL = 1e-3                    # transport changes qNO and qO3 by more than this, somewhere
 FLOOR_ATOL, FLOOR_RTOL = 1e-20, 1e-12    # nonnegativity floor, as check_budget.nonnegative
 HISTORY_FIELDS = ("xtime", "qv", *GASES, "rainc", "rainnc", "theta", "rho")
@@ -514,12 +518,14 @@ def summarize(run_root, cases):
     ledger_path = root / "checks" / "ledger.tsv"
     ledger = [line.split("\t") for line in ledger_path.read_text().splitlines() if line.strip()] \
         if ledger_path.is_file() else []
-    out = {"run_root": str(root), "provenance": read_provenance(root), "cases": {}}
+    out = {"run_root": str(root), "provenance": read_provenance(root), "cases": {}, "not_made": []}
     for case in cases:
         problems, checks = [], {}
-        rows = [(check, int(rc)) for c, check, rc in ledger if c == case]
+        not_made = [check for c, check, rc in ledger if c == case and rc == NOT_MADE]
+        rows = [(check, int(rc)) for c, check, rc in ledger if c == case and rc != NOT_MADE]
         if not rows:
             problems.append("no check ran")
+        out["not_made"] += [f"{case} {check}" for check in not_made]
         for check, rc in rows:
             path = root / "checks" / f"{case}.{check}.json"
             if not path.is_file():
@@ -530,7 +536,8 @@ def summarize(run_root, cases):
             problems += [f"{check}: {f}" for f in report["failures"]]
             if rc != 0 and not report["failures"]:
                 problems.append(f"{check}: exit status {rc}")
-        out["cases"][case] = {"verdict": "FAIL" if problems else "PASS", "problems": problems, "checks": checks}
+        out["cases"][case] = {"verdict": "FAIL" if problems else "PASS", "problems": problems, "checks": checks,
+                              "not_made": not_made}
     out["verdict"] = "PASS" if cases and all(v["verdict"] == "PASS" for v in out["cases"].values()) else "FAIL"
     return out
 
@@ -543,17 +550,28 @@ def table(header, rows):
 def render_markdown(s):
     cases = s["cases"]
     reports = [(case, kind, rep) for case, v in cases.items() for kind, rep in v["checks"].items()]
+    not_made = s.get("not_made", [])
     lines = ["# Convective gas transport with new Tiedtke on the 120-km case", "",
-             f"Verdict: **{s['verdict']}**. Written by `check_cu_ntiedtke.py summary` from `checks/` in "
+             f"Verdict: **{s['verdict']}**"
+             + (f" of the checks made; {len(not_made)} check{'s' if len(not_made) > 1 else ''} NOT MADE "
+                f"({', '.join(not_made)}), neither passed nor failed" if not_made else "")
+             + f". Written by `check_cu_ntiedtke.py summary` from `checks/` in "
              f"`{s['run_root']}`; every number below is in `summary.json`.", "", "## Provenance", ""]
     lines += table(("Item", "Value"), [(label, "`" + "`; `".join(s["provenance"][key].splitlines()) + "`")
                                        for key, label in PROVENANCE if s["provenance"].get(key)])
     lines += ["## Cases", ""]
-    lines += table(("Case", "Verdict", "Checks passed", "Wall time"),
+    lines += table(("Case", "Verdict", "Checks passed", "Checks not made", "Wall time"),
                    [(case, v["verdict"], f"{sum(c['passed'] for rep in v['checks'].values() for c in rep['checks'])}"
                                          f" of {sum(len(rep['checks']) for rep in v['checks'].values())}",
+                     ", ".join(v.get("not_made", [])) or "none",
                      next((rep["metrics"].get("wall_time") for rep in v["checks"].values()
                            if rep["metrics"].get("wall_time")), "-")) for case, v in cases.items()])
+    if not_made:
+        lines += ["## Checks not made", "",
+                  *(f"- {item}: NOT MADE. This check did not run, so nothing was compared; it is neither passed "
+                    f"nor failed." + (" (No BASE_RUN was given: the disabled path was not compared with a run of "
+                                      "the base model.)" if item.endswith(" base-off") else "")
+                    for item in not_made), ""]
     lines += ["## What each case ran", ""]
     lines += table(("Case", "Exit status", "Time steps", "Convection calls (L_CONV, timer)", "Transport line",
                     "Convection, PBL, surface layer", "DT_CU [s]", "Records replaced by defaults"),
@@ -639,6 +657,8 @@ def cmd_summary(args):
         print(f"{v['verdict']} {case}: {n} checks ({', '.join(v['checks']) or 'none'})")
         for p in v["problems"]:
             print(f"    {p}")
+        for check in v["not_made"]:
+            print(f"NOT MADE {case}: {check} (not compared; neither passed nor failed)")
     print(f"{s['verdict']}: convective gas transport with new Tiedtke on the 120-km case ({root / 'summary.md'})")
     return 0 if s["verdict"] == "PASS" else 1
 
@@ -760,8 +780,9 @@ def _census_line(t, edit):
 
 def _log(hours, pbl="F", cu="T", schemes=("cu_ntiedtke", "bl_ysu", "sf_monin_obukhov_rev"), dt_cu=DT,
          budget=("CU",), fallback=("assimilation",), steps=None, lconv=None, timer=None, finished=True,
-         budget_edit=None, census_edit=None, transport=True, gate_message=None):
-    """rank 0's log of a synthetic case; budget_edit(process, step, gas, fields), census_edit(step, fields)."""
+         budget_edit=None, census_edit=None, transport=True, gate_message=None, budget_t0=0.0):
+    """rank 0's log of a synthetic case; budget_edit(process, step, gas, fields), census_edit(step, fields);
+    budget_t0 shifts the times of the budget and census lines (not the time steps)."""
     steps = int(hours * 3600 / DT) if steps is None else steps
     conv, pbl_scheme, sfclayer = schemes
     lines = [f" *** Encountered an issue while attempting to read namelist record {r}" for r in fallback]
@@ -777,8 +798,8 @@ def _log(hours, pbl="F", cu="T", schemes=("cu_ntiedtke", "bl_ysu", "sf_monin_obu
         lines.append(f" [transport] nMicmTransport = 3; PBL gas transport enabled = {pbl}; convective gas transport "
                      f"enabled = {cu}; tendency buffer size = 1")
     for k in range(steps):
-        t = k * DT
-        lines.append(f" Begin timestep {model_time(t)}")
+        t = budget_t0 + k * DT
+        lines.append(f" Begin timestep {model_time(k * DT)}")
         if lconv is None or k < lconv:
             lines.append(" --- time to run the convection scheme L_CONV    = T")
         for process in budget:
@@ -921,6 +942,9 @@ def self_test():
                "CU budget")
         expect("budget: census refresh", budget_failures(census_edit=lambda k, f: f.update(refresh=-1.0)),
                "census")
+        shifted = budget_failures(budget_t0=DT)       # every line one step late, all else consistent
+        expect("budget: the time grid alone", [] if len(shifted) == 1 and "CU budget lines at t = 0" in shifted[0]
+               else [f"failures {shifted}"], None)
         expect("budget: PBL lines missing", run_failures(extra=("--budget", "PBL")), "PBL budget")
         expect("budget: PBL and CU", run_failures(log=_log(1, pbl="T", budget=("PBL", "CU")), pbl="T",
                                                   extra=("--budget", "PBL", "--budget", "CU")), None)
@@ -976,6 +1000,10 @@ def self_test():
                None)
         expect("pair: gases that barely differ",
                pair_failures(scaled(hist, 1.0 + 5e-4), scaled(rst, 1.0 + 5e-4), gas)["failures"], "qNO differs")
+        barely_o3 = {**moved_h, "qO3": (moved_h["qO3"][0], hist["qO3"][1] * (1.0 + 5e-4))}
+        o3 = pair_failures(barely_o3, moved_r, gas)["failures"]
+        expect("pair: only qO3 barely differs", [] if o3 and all("qO3 differs" in f for f in o3)
+               else [f"failures {o3}"], None)
         expect("pair: all fields", pair_failures(moved_h, moved_r, ("--all-fields",))["failures"], "bitwise")
         expect("pair: all fields of identical runs", pair_failures(hist, rst, ("--all-fields",))["failures"], None)
 
@@ -1007,13 +1035,27 @@ def self_test():
             (root / "checks" / f"{name}.json").write_text(json.dumps({"case": name.split(".")[0], "kind": "run",
                                                                        "checks": [], "failures": failures,
                                                                        "metrics": {}}))
-        (root / "checks" / "ledger.tsv").write_text("a\trun\t0\nb\trun\t1\nc\tpair\t1\n")
+        (root / "checks" / "e.run.json").write_text(json.dumps({"case": "e", "kind": "run", "checks": [],
+                                                                  "failures": [], "metrics": {}}))
+        (root / "checks" / "ledger.tsv").write_text("a\trun\t0\nb\trun\t1\nc\tpair\t1\ne\trun\t1\n"
+                                                    f"a\tbase-off\t{NOT_MADE}\n")
         with contextlib.redirect_stdout(io.StringIO()):
-            s = summarize(root, ["a", "b", "c", "d"])
+            s = summarize(root, ["a", "b", "c", "d", "e"])
         verdicts = {c: v["verdict"] for c, v in s["cases"].items()}
-        expect("summary: verdicts", [] if verdicts == {"a": "PASS", "b": "FAIL", "c": "FAIL", "d": "FAIL"}
+        expect("summary: verdicts", [] if verdicts == {"a": "PASS", "b": "FAIL", "c": "FAIL", "d": "FAIL",
+                                                       "e": "FAIL"}
                else [f"verdicts {verdicts}"], None)
         expect("summary: overall", [] if s["verdict"] == "FAIL" else ["overall PASS"], None)
+        expect("summary: a nonzero exit status with a clean JSON", s["cases"]["e"]["problems"], "run: exit status 1")
+        md = render_markdown(s)
+        expect("summary: a check not made", [] if s["not_made"] == ["a base-off"]
+               and s["cases"]["a"]["not_made"] == ["base-off"] and "NOT MADE (a base-off)" in md
+               and "- a base-off: NOT MADE." in md and "No BASE_RUN was given" in md
+               else [f"not made {s['not_made']}"], None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            full = summarize(root, ["b"])
+        expect("summary: every check made", [] if full["not_made"] == [] and "NOT MADE" not in render_markdown(full)
+               else [f"not made {full['not_made']}"], None)
 
     for p in problems:
         print(f"self-test: {p}")

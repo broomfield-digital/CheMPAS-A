@@ -14,7 +14,8 @@
 # physics Makefile. The model is
 # RUN_ROOT/build/atmosphere_model; the build logs are RUN_ROOT/build.log and
 # RUN_ROOT/build-clean.log; RUN_ROOT/provenance/ records the revision, the
-# source status and patch, the SHA-256 of every external file and of the model.
+# source status and patch, the SHA-256 of every external file but build products
+# (*.o, *.mod, *.a), and of the model.
 #
 # Source the toolchain's environment.sh first (it sets PIO). RUN_ROOT may
 # exist, but RUN_ROOT/build must not: an existing build is preserved.
@@ -53,9 +54,11 @@ for dir in physics_mmm physics_noaa physics_wrf/files; do
     mkdir -p "$build/src/core_atmosphere/physics/$(dirname "$dir")"
     cp -a "$repo/src/core_atmosphere/physics/$dir" "$build/src/core_atmosphere/physics/$dir"
 done
-# The externals are git-ignored, so the revision does not record them.
+# The externals are git-ignored, so the revision does not record them. Build products left in them by
+# earlier builds are not sources, and make clean removes them.
 (cd "$build/src/core_atmosphere/physics" && \
-    find physics_mmm physics_noaa physics_wrf/files -path '*/.git' -prune -o -type f -print0 | \
+    find physics_mmm physics_noaa physics_wrf/files -path '*/.git' -prune -o -type f \
+        ! -name '*.o' ! -name '*.mod' ! -name '*.a' -print0 | \
     sort -z | xargs -0 sha256sum) > "$run_root/provenance/externals-sha256.txt"
 if (( doubles )); then
     cp "$here/model_doubles/mpas_atmphys_pbl_gas.F" "$build/src/core_atmosphere/physics/mpas_atmphys_pbl_gas.F"

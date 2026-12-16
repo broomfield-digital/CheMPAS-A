@@ -17,6 +17,13 @@ the production sources it uses (`ccpp_kind_types` and the patched
 `cu_ntiedtke.F90`, which holds `cu_ntiedtke_common`). It is not part of the
 model and is not built with it.
 
+The test's agreement between the routine and the Python variant that
+reproduces it (within 1e-12 of the largest tendency) relies on the flags the
+runner takes from `.build_opts.atmosphere`, which include `-fdefault-real-8`:
+the routine writes its literals without a kind (`1.`, `0.8`, `0.1` and
+others), and that flag makes them double precision. Built without it, those
+literals are single precision and the agreement does not hold.
+
 `LICENSE` is the repository's license at that commit, also unmodified
 (BSD 3-Clause, Copyright (c) 2022, National Center for Atmospheric Research;
 SHA-256 `9d2069d8044bae830547a3f389a87f6a9bc780a67dd4e8e08d69f347f4132cac`).

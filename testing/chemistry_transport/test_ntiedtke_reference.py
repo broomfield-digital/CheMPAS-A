@@ -7,9 +7,14 @@ make_plume_fixtures.py (exact rational references); the reader on a capture writ
 writes it; and the cloud-base search on ramps built as new Tiedtke builds them. The one-step variants are
 checked on hand columns whose tendencies are worked out below, switch by switch; the production variant also
 against the decimal layer-budget tendency on the plume fixtures; and the scheme's indices, the cross-check step
-and the adapter's other dry fractions on hand exports.
+and the adapter's other dry fractions on hand exports. A variant's switches are validated on construction.
+
+The fixtures the Fortran unit tests read are made again here, with no capture: each columns/ntiedtke_*.txt from
+the inputs it holds, by make_ntiedtke_fixtures.fixture, and columns/cuctracer_hand.txt by make_cuctracer_hand.py,
+each line byte for byte. Every ntiedtke_*.txt on disk is in the case lists of both Fortran tests that read them.
 """
 import math
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -19,8 +24,12 @@ import numpy as np
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here / "columns"))
 import ntiedtke_reference as nr  # noqa: E402
+import make_ntiedtke_fixtures as mk  # noqa: E402
+import make_cuctracer_hand as mh  # noqa: E402
 
 NAN = float("nan")
+COLUMNS = here / "columns"
+UNIT = here / "unit"
 
 
 def hand_export():
@@ -627,6 +636,24 @@ def hand_column(export, p, m_d, ktype=1):
                      p=np.array(p, dtype=float))
 
 
+def test_variant_rejects_an_unknown_switch_value():
+    for bad in (dict(detrain="entered"), dict(compensate="below"), dict(start=1.5), dict(start=-0.1),
+                dict(start="0.1"), dict(start=True), dict(gate=1), dict(masks="yes"), dict(lowest=None),
+                dict(least_flux=0.0)):
+        try:
+            nr.Variant(**bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"Variant({bad}) did not raise")
+    for name in ("coordinates", "fractions"):
+        try:
+            nr.Variant(**{name: "moist"})
+        except TypeError:
+            continue
+        raise AssertionError(f"Variant has a switch {name} that one_step does not read")
+    assert nr.Variant(start=1) == nr.Variant(start=1.0) and nr.CUCTRACER.start == 0.1
+
+
 def test_column_fluxes_in_dry_and_moist_coordinates():
     e = zero_water_export()
     p = np.array([1e5, 9e4, 8e4, 7e4, 6e4, 5e4, 4e4])
@@ -677,6 +704,50 @@ def test_cross_check_step():
     p = np.array([1e5, 9e4, 8e4, 7e4, 6e4])
     assert nr.moist_courant(mfu, p, 10.0, 2) == max(1.0, 2.0, 0.5) * nr.GRAVITY * 10.0 / 1e4
     assert nr.moist_courant(mfu, p, 10.0, 3) == max(1.0, 2.0) * nr.GRAVITY * 10.0 / 1e4
+
+
+def regenerated_rows(path):
+    """[(line number, stored, regenerated)] of the lines of a new Tiedtke fixture that make_ntiedtke_fixtures.fixture
+    does not give again, byte for byte, from the inputs the fixture holds (adapter, analysis with nsub and the
+    nclosed token, reference rows, and the cross-check: dt_x, indices, production and variant tendencies)."""
+    text = path.read_text()
+    name, rule, column = mk.parse_fixture(text)
+    assert path.name == f"ntiedtke_{name}.txt", (path.name, name)
+    stored, again = text.split("\n"), mk.fixture(name, rule, column)[0].split("\n")
+    rows = [(i + 1, a, b) for i, (a, b) in enumerate(zip(stored, again)) if a != b]
+    n = min(len(stored), len(again))
+    rows += [(i + 1, a, "") for i, a in enumerate(stored[n:], n)] + [(i + 1, "", b) for i, b in enumerate(again[n:], n)]
+    return rows
+
+
+def test_fixtures_regenerate_from_their_inputs():
+    paths = sorted(COLUMNS.glob("ntiedtke_*.txt"))
+    assert paths, COLUMNS
+    for path in paths:
+        rows = regenerated_rows(path)
+        assert not rows, (path.name, [(line, a[:60], b[:60]) for line, a, b in rows[:3]])
+
+
+def test_cuctracer_hand_columns_regenerate():
+    # the hand columns of unit/test_cu_ctracer_reference.F90, written again (the script checks each branch runs)
+    stored, again = (COLUMNS / "cuctracer_hand.txt").read_text().split("\n"), mh.text().split("\n")
+    rows = [(i + 1, a[:60], b[:60]) for i, (a, b) in enumerate(zip(stored, again)) if a != b]
+    assert len(stored) == len(again) and not rows, (len(stored), len(again), rows[:3])
+
+
+def fortran_cases(source):
+    """The names in the case list `cases(N) = [character(len=...) :: '...', ...]` of a Fortran unit test, and N."""
+    found = re.search(r"cases\((\d+)\)\s*=\s*\[character\(len=\d+\)\s*::(.*?)\]", source.read_text(), re.S)
+    assert found, source.name
+    return int(found[1]), re.findall(r"'([^']+)'", found[2])
+
+
+def test_every_fixture_on_disk_is_listed_in_the_fortran_tests():
+    on_disk = sorted(path.stem[len("ntiedtke_"):] for path in COLUMNS.glob("ntiedtke_*.txt"))
+    assert on_disk
+    for source in (UNIT / "test_cu_ntiedtke_column.F90", UNIT / "test_cu_ctracer_reference.F90"):
+        n, listed = fortran_cases(source)
+        assert n == len(listed) and sorted(listed) == on_disk, (source.name, on_disk, listed)
 
 
 if __name__ == "__main__":

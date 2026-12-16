@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent references for new Tiedtke's plumes as a dry gas operator, on the columns a model run captured.
 
-Three parts, each written from its rule and not from the Fortran:
+Four parts, each written from its rule and not from the Fortran:
 
 1. The reader of the capture files that the model double mpas_atmphys_cu_gas (mode capture) writes, one per
    MPI rank, cu_capture.NNNN.bin: unformatted stream, big-endian. Per captured refresh a header
@@ -37,9 +37,10 @@ Three parts, each written from its rule and not from the Fortran:
 
    Exported detrainment in a layer that touches no face with that plume's flux is not part of the final plume
    and is dropped before the scheme's rule, which then raises it to max(0, 0) = 0: a dropped value is not a
-   closure. New Tiedtke fixes up its updraft detrainment only from the layer just above the updraft's top face
-   down and reads it only there; above, the array keeps what an earlier pass of the updraft left. It clears the
-   downdraft's detrainment itself where no flux enters a layer from above.
+   closure. A layer with no flux on either face has no mass to detrain. New Tiedtke rescales and fixes up its
+   updraft detrainment only from the layer just above the updraft's top face down, and its own tendencies read it
+   only there; a value higher up is never revised or read by the scheme. It clears the downdraft's detrainment
+   itself where no flux enters a layer from above.
 
    The export is rejected, with zero outputs, unless the seven arrays have one size; mfu, mfd, du, dd and qv
    are finite; mfu >= 0, mfd <= 0, du >= 0, dd >= 0, qv >= 0; mfu(nz) = mfd(nz) = dd(nz) = 0; and qtu (qtd) is
@@ -71,23 +72,29 @@ Three parts, each written from its rule and not from the Fortran:
    rebuilt from the current gases. Switches (Variant), the production operator first:
      detrain     the mixed concentration, cu(k+1) = (M(k) cu(k) + Eu q)/(M(k) + Eu), or the entering one,
                  cu(k+1) = (M(k) cu(k) + Eu q - Du cu(k))/M(k+1); likewise the downdraft;
-     start       a downdraft leaves its top layer s as a*cu(s) + (1-a)*q(s), a = 0 (the environment);
+     start       a downdraft leaves its top layer s as a*cu(s) + (1-a)*q(s), a in [0, 1], a = 0 (the
+                 environment);
      compensate  upwind per plume, -M(f) q(f) + N(f) q(f-1), or the net flux with the layer above,
                  -(M(f) - N(f)) q(f);
-     coordinates dry (the adapter's plumes, entrainment by continuity, on m_d) or the scheme's moist ones
-                 (the exports as they are, with no closure, the entrainment by continuity unclipped, on
-                 dp/g = (p(k) - p(k+1))/g); the gases are passed as they are in both;
-     fractions   the adapter's dry fractions (part 2), in dry coordinates;
-   and what else cuctracer does: gate (it transports only ktype 1 and 2 with kcbot - kctop >= 1), masks (fluxes
+   an unknown value of a switch raises on construction. The coordinates are those of the plumes passed
+   (column_fluxes): dry (the adapter's plumes with its dry fractions, part 2, entrainment by continuity, on m_d)
+   or the scheme's moist ones (the exports as they are, with no closure, the entrainment by continuity
+   unclipped, on dp/g = (p(k) - p(k+1))/g); the gases are passed as they are in both. And what else cuctracer
+   does: gate (it transports only ktype 1 and 2 with kcbot - kctop >= 1), masks (fluxes
    only from half level kctop-1, kdtop-1 for the downdraft, down; on those two half levels the plume gas is
    never rebuilt and stays that of the layer above, so a plume carries no gas there net of its compensation
    with the layer above; the downdraft starts on half level kdtop whatever flows into it; no tendency above
    half level kctop-1 or in the top layer), lowest (where the lowest layer would go negative within dt, the
    downdraft gas on its top face is reset so that it ends at exactly zero), least_flux (no plume concentration
    divides by less than new Tiedtke's least flux, 1e-10). cuctracer (CUCTRACER) is: entering, a = 0.1, layer
-   above, moist, and all four; it also scales every flux when the updraft flux on a half level exceeds 0.8 of the
-   layer above's moist mass per step (moist_courant), which a step chosen by cross_check_step avoids. Its indices
-   come from the fluxes (scheme_indices). Half level jk, counted from the top, is face nz + 2 - jk.
+   above, on the moist plumes, and all four; it also scales every flux when the updraft flux on a half level
+   exceeds 0.8 of the layer above's moist mass per step (moist_courant), which a step chosen by cross_check_step
+   avoids. Its indices come from the fluxes (scheme_indices). Half level jk, counted from the top, is face
+   nz + 2 - jk. Two differences from cuctracer remain where indices from the fluxes never lead: with masks on,
+   the gate off and kctop = klev+1 set by hand, the masks give the updraft on face 2 (half level klev) the gas of
+   layer 2, where cuctracer gives it that of layer 1; and below kdtop, a face with outflow but no inflow restarts
+   the downdraft as the mix, where cuctracer goes on with its recursion from the face above (only with a gap in
+   the downdraft, or kdtop set by hand on a half level without flux).
 
 Also: the five species of the plume fixtures on nz layers, the cloud-base face of a captured updraft, and a
 vectorized scan of the raw exports for the detrainment that the adapter drops.
@@ -535,21 +542,31 @@ CUCTRACER_LIMIT = 0.8                   # cuctracer scales its fluxes above this
 
 @dataclass(frozen=True)
 class Variant:
-    """The switches of one_step (module docstring, part 4); the defaults are the production operator."""
+    """The switches of one_step (module docstring, part 4); the defaults are the production operator. The plumes'
+    coordinates are not a switch: they are those of the Fluxes passed to one_step."""
     detrain: str = "mixed"              # or "entering"
     start: float = 0.0                  # a: a downdraft starts as a*updraft + (1-a)*environment
     compensate: str = "upwind"          # or "above"
-    coordinates: str = "dry"            # or "moist"
-    fractions: str = "plume"            # dry coordinates: "none", "environment", "mixing_ratio"
     gate: bool = False
     masks: bool = False
     lowest: bool = False
     least_flux: bool = False
 
+    def __post_init__(self):
+        if self.detrain not in ("mixed", "entering"):
+            raise ValueError(f"detrain {self.detrain!r} is neither 'mixed' nor 'entering'")
+        if self.compensate not in ("upwind", "above"):
+            raise ValueError(f"compensate {self.compensate!r} is neither 'upwind' nor 'above'")
+        if isinstance(self.start, bool) or not isinstance(self.start, (int, float)) or not 0 <= self.start <= 1:
+            raise ValueError(f"start {self.start!r} is not a number in [0, 1]")
+        for name in ("gate", "masks", "lowest", "least_flux"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} {getattr(self, name)!r} is not True or False")
+
 
 PRODUCTION = Variant()
-CUCTRACER = Variant(detrain="entering", start=0.1, compensate="above", coordinates="moist", gate=True, masks=True,
-                    lowest=True, least_flux=True)
+CUCTRACER = Variant(detrain="entering", start=0.1, compensate="above", gate=True, masks=True, lowest=True,
+                    least_flux=True)                    # on the moist plumes, column_fluxes(c, "moist")
 
 
 @dataclass

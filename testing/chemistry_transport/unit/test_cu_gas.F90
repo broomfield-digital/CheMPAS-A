@@ -1,4 +1,5 @@
-! Unit tests for the convective gas operator (C2 of the convective transport plan):
+! Unit tests for the convective transport of MICM gases: the operator from a scheme's plumes, the held operator,
+! new Tiedtke's adapter and store, and the capability check:
 !   - cu_gas_operator: entrainment from a scheme's plume fluxes and detrainment by continuity,
 !     Eu(k) = Mu(k+1) - Mu(k) + Du(k) and Ed(k) = Nd(k) - Nd(k+1) + Dd(k), on hand-built plumes with exact
 !     expected values; rejection of every inconsistent export, with Eu and Ed zero; zeroing of
@@ -19,16 +20,18 @@
 !     the updraft, above it for the downdraft), and plume water of 1e-300 there, which is plume water; the
 !     closure of a downdraft ending at the lowest half level, counted only above roundoff; detrainment exported
 !     in a layer that touches no face with that plume's flux (the updraft's two layers above its top face, and
-!     the downdraft's that the export's stagger puts in a layer with updraft flux only), dropped, so that every
-!     output equals bitwise that of the export without it; NaN plume water on faces without flux, which must
-!     never be compared (with gfortran this program stops on an invalid floating-point operation); every
-!     rejection, with zero outputs.
+!     the downdraft's that the export's stagger puts in a layer that touches a face with updraft flux only),
+!     dropped, so that every output equals bitwise that of the export without it; NaN plume water on faces
+!     without flux, which must never be compared (with gfortran this program stops on an invalid floating-point
+!     operation); every rejection, with zero outputs, among them inputs of different sizes for each input and
+!     infinite plume water on a face with flux.
 !   - cu_gas_cache_store_ntiedtke_column: the adapter, then the store; the census of a refresh after storing one
 !     column of each type and one closed layer, kept until the next refresh and cleared by finalize; the
 !     updraft's detrainment outside the plume, dropped, stored and counted under its type with no closure; an
 !     export with the updraft's detrainment one layer up, closed twice by the adapter, its detrainment above the
 !     plume dropped, and stored, so that only its closures show it; exports that do not match the cache, and a
-!     NaN export, stored as invalid and inactive.
+!     NaN export, stored as invalid and inactive, and counted by the next census as stored columns with no
+!     convection type and no closure (the export too short for the cache has a closure the adapter made).
 !   - cu_gas_capability: convection off is supported at any interval and thread count; new Tiedtke is supported
 !     at the default interval with one thread; Grell-Freitas is not qualified yet; any other scheme has no
 !     adapter; an active scheme at a nondefault interval or with two threads is rejected, the scheme named
@@ -542,6 +545,21 @@ program test_cu_gas
    call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv(1:na-1), Mu1, Du1, Nd1, Dd1, nclosed, ok)
    call check(rejected(), 'new Tiedtke: inputs of different sizes are rejected')
    call set_outputs()
+   call cu_gas_ntiedtke_plumes(mfu, mfd(1:na-1), detru, detrd, qtu, qtd, qv, Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   call check(rejected(), 'new Tiedtke: mfd one layer short is rejected')
+   call set_outputs()
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru(1:na-1), detrd, qtu, qtd, qv, Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   call check(rejected(), 'new Tiedtke: detru one layer short is rejected')
+   call set_outputs()
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd(1:na-1), qtu, qtd, qv, Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   call check(rejected(), 'new Tiedtke: detrd one layer short is rejected')
+   call set_outputs()
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu(1:na-1), qtd, qv, Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   call check(rejected(), 'new Tiedtke: qtu one layer short is rejected')
+   call set_outputs()
+   call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd(1:na-1), qv, Mu1, Du1, Nd1, Dd1, nclosed, ok)
+   call check(rejected(), 'new Tiedtke: qtd one layer short is rejected')
+   call set_outputs()
    Dd7 = 9.0_RKIND
    call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu1, Du1, Nd1, Dd7, nclosed, ok)
    call check(.not. ok .and. nclosed == 0 .and. all(Mu1 == 0.0_RKIND) .and. all(Du1 == 0.0_RKIND) .and. &
@@ -598,6 +616,12 @@ program test_cu_gas
    qtu(1) = 1.0_RKIND
    call expect_adapter_rejected('new Tiedtke: updraft water of 1 on a face with flux is rejected')
    call hand_export()
+   qtu(2) = ieee_value(1.0_RKIND, ieee_positive_inf)
+   call expect_adapter_rejected('new Tiedtke: infinite updraft water on a face with flux is rejected')
+   call hand_export()
+   qtd(2) = ieee_value(1.0_RKIND, ieee_positive_inf)
+   call expect_adapter_rejected('new Tiedtke: infinite downdraft water on a face with flux is rejected')
+   call hand_export()
    qtd(3) = -1.0e-3_RKIND
    call expect_adapter_rejected('new Tiedtke: negative downdraft water on a face with flux is rejected')
    call hand_export()
@@ -638,16 +662,18 @@ program test_cu_gas
    hand_closed: block
       real(RKIND) :: Mu6(na+1,1), Du6(na,1), Nd6(na+1,1), Dd6(na,1), Eu6(na,1), Ed6(na,1)
       real(RKIND) :: m6(na), q6(nt,na), r6(nt,na)
+      logical :: ok_plumes6, ok_op6, ok_column6
       call hand_export()
       detrd(1) = 0.25_RKIND
-      call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu6, Du6, Nd6, Dd6, nclosed, ok)
-      call cu_gas_operator(Mu6, Du6, Nd6, Dd6, Eu6, Ed6, ok)
+      call cu_gas_ntiedtke_plumes(mfu, mfd, detru, detrd, qtu, qtd, qv, Mu6, Du6, Nd6, Dd6, nclosed, ok_plumes6)
+      call cu_gas_operator(Mu6, Du6, Nd6, Dd6, Eu6, Ed6, ok_op6)
       m6 = m_d(1:na)
       q6 = q0(:,1:na)
       r6 = q6
-      call pbl_edmf_column(dt, m6, Mu6, Eu6, Nd6, Ed6, r6, nsub, ok)
+      call pbl_edmf_column(dt, m6, Mu6, Eu6, Nd6, Ed6, r6, nsub, ok_column6)
       call cu_gas_apply(1, dt, m6, q6)
-      call check(ok .and. all(transfer(q6, [0_I8KIND]) == transfer(r6, [0_I8KIND])), &
+      call check(ok_plumes6 .and. ok_op6 .and. ok_column6 .and. &
+                 all(transfer(q6, [0_I8KIND]) == transfer(r6, [0_I8KIND])), &
                  'new Tiedtke: the stored operator is the adapter''s, then cu_gas_operator''s, bitwise')
    end block hand_closed
    call cu_gas_cache_refreshed(0.0_RKIND, 720.0_RKIND)
@@ -700,17 +726,29 @@ program test_cu_gas
    call check(all(counts == [4, 1, 0, 0, 2]), &
               'census with the updraft detrainment one layer up: 1 deep column, its 2 closures counted')
 
-   ! exports that do not match the cache, and a NaN export: invalid and inactive
+   ! exports that do not match the cache, and a NaN export: invalid and inactive, and in the next census a stored
+   ! column with no convection type and no closure. The export one layer too short has the deep column's closure
+   ! (detrd(1) = 1/4), which the adapter makes before the store rejects the plumes' shape.
    call hand_export()
+   detrd(1) = 0.25_RKIND
    call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
    call cu_gas_cache_store_ntiedtke_column(1, 1, mfu(1:na-1), mfd(1:na-1), detru(1:na-1), detrd(1:na-1), &
                                            qtu(1:na-1), qtd(1:na-1), qv(1:na-1), ok)
    call check(.not. ok .and. .not. cu_gas_active(1), 'new Tiedtke: an export with one layer too few is rejected')
+   call store_empty_columns()
+   call cu_gas_cache_refreshed(2880.0_RKIND, 720.0_RKIND)
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 0, 0, 0, 0]), &
+              'census after an export with one layer too few: no convection type and no closure counted')
    call hand_export()
    call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
    mfu(1) = ieee_value(1.0_RKIND, ieee_quiet_nan)
    call cu_gas_cache_store_ntiedtke_column(1, 1, mfu, mfd, detru, detrd, qtu, qtd, qv, ok)
    call check(.not. ok .and. .not. cu_gas_active(1), 'new Tiedtke: a NaN export is stored as invalid and inactive')
+   call store_empty_columns()
+   call cu_gas_cache_refreshed(3600.0_RKIND, 720.0_RKIND)
+   call cu_gas_census(counts)
+   call check(all(counts == [4, 0, 0, 0, 0]), 'census after a NaN export: no convection type counted')
    call cu_gas_finalize()
    call cu_gas_census(counts)
    call check(all(counts == 0), 'finalize clears the census')

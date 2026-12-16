@@ -13,6 +13,16 @@
 ! column with indices set one half level lower puts flux there: cu_ntiedtke_ctrans_run must give the tendencies
 ! worked by hand from the routine within 1e-12 of the largest, and conserve mass on dp/g.
 !
+! Hand columns (columns/cuctracer_hand.txt, written by columns/make_cuctracer_hand.py) run the routine's branches
+! that the captured fixtures do not reach: its lowest-layer correction, its least flux, a downdraft that ends above
+! the ground, and its gate on kcbot - kctop. Each carries its indices, derived from its fluxes, and the tendency of
+! the variant that reproduces cuctracer; the script checks that the variant differs by more than 1e-3 of its largest
+! tendency from the variant with that branch switched off (for the gate: is zero where the ungated one is not). Per
+! hand column: cu_ntiedtke_ctrans_run equals the variant within 1e-12 of its largest tendency (both exactly zero for
+! the gate) and conserves mass on dp/g, and the routine shows the branch: a gas in the lowest layer ends at zero
+! within 1e-12 of its start; every flux is below the least flux, 1e-10; the downdraft has no flux on the top face
+! of layer 1; kcbot - kctop < 1 and the routine transports once kcbot is one half level lower.
+!
 ! Each fixture carries, after the column and its reference, a step dt_x at which our Courant number is at most
 ! 0.5 (one substep) and cuctracer's moist one, the updraft flux on a half level over the mass of the layer above
 ! per step, is at most 0.8 (it does not scale the fluxes); the derived indices; the production operator's
@@ -135,6 +145,8 @@ program test_cu_ctracer_reference
    call get_environment_variable('CHEMPAS_UNIT_COLUMNS', dir, status=status)
    call check(status == 0, 'fixture directory is set (CHEMPAS_UNIT_COLUMNS)')
    if (status /= 0) call finish('test_cu_ctracer_reference')
+
+   call hand_columns(trim(dir)//'/cuctracer_hand.txt')
 
    do ic = 1, size(cases)
       call read_case(trim(dir)//'/ntiedtke_'//trim(cases(ic))//'.txt', ok)
@@ -264,6 +276,89 @@ contains
       found = ios == 0 .and. comment(1:1) == '#'
       m_moist = (p(1:nz) - p(2:nz+1))/g
    end subroutine read_case
+
+   ! the hand columns, in the order make_cuctracer_hand.py writes them
+   subroutine hand_columns(path)
+      character(len=*), intent(in) :: path
+      character(len=*), parameter :: expected(4) = [character(len=12) :: 'lowest', 'least_flux', 'above_ground', &
+                                                    'gate']
+      character(len=2048) :: line
+      character(len=12) :: hname
+      real(RKIND), allocatable :: hp(:), hfu(:), hfd(:), hdu(:), hdd(:), hq(:,:), hv(:,:), hr(:,:), hr2(:,:), hm(:)
+      real(RKIND) :: hdt, hworst, hmass
+      integer :: u, ios, ncase, c, hnz, hnt, row, hix(5), flag, flag2, a, b
+      logical :: branch
+
+      line = ''
+      ncase = 0
+      open(newunit=u, file=path, status='old', action='read', iostat=ios)
+      if (ios == 0) read(u, '(a)', iostat=ios) line
+      if (ios == 0) read(u, *, iostat=ios) ncase
+      call check(ios == 0 .and. line(1:1) == '#' .and. ncase == size(expected), &
+                 'hand columns: cuctracer_hand.txt is readable and holds four cases')
+      if (ios /= 0 .or. ncase /= size(expected)) return
+      do c = 1, ncase
+         read(u, '(a)', iostat=ios) line
+         if (ios == 0) read(u, *, iostat=ios) hnz, hnt
+         if (ios /= 0) exit
+         if (allocated(hp)) deallocate(hp, hfu, hfd, hdu, hdd, hq, hv, hr, hr2, hm)
+         allocate(hp(hnz+1), hfu(hnz), hfd(hnz), hdu(hnz), hdd(hnz), hq(hnt,hnz), hv(hnt,hnz), hr(hnt,hnz), &
+                  hr2(hnt,hnz), hm(hnz))
+         read(u, *, iostat=ios) hdt
+         if (ios == 0) read(u, *, iostat=ios) hix
+         if (ios == 0) read(u, *, iostat=ios) hp
+         if (ios == 0) read(u, *, iostat=ios) hfu
+         if (ios == 0) read(u, *, iostat=ios) hfd
+         if (ios == 0) read(u, *, iostat=ios) hdu
+         if (ios == 0) read(u, *, iostat=ios) hdd
+         do row = 1, hnt
+            if (ios == 0) read(u, *, iostat=ios) hq(row,:)
+         end do
+         do row = 1, hnt
+            if (ios == 0) read(u, *, iostat=ios) hv(row,:)
+         end do
+         if (ios /= 0) exit
+         a = index(line, "'")
+         b = index(line(a+1:), "'")
+         hname = ''
+         if (a > 0 .and. b > 1) hname = line(a+1:a+b-1)
+         call check(line(1:1) == '#' .and. hname == expected(c), 'hand columns: case '//trim(expected(c))// &
+                    ' is in its place')
+         hm = (hp(1:hnz) - hp(2:hnz+1))/g
+         call ctrans(hfu, hfd, hdu, hdd, hp, hq, hix(1), hix(2), hix(3), hix(4), hix(5) == 1, hdt, hr, flag)
+         if (all(hv == 0.0_RKIND)) then
+            hworst = merge(0.0_RKIND, huge(1.0_RKIND), all(hr == 0.0_RKIND))
+         else
+            hworst = maxval(abs(hr - hv))/maxval(abs(hv))
+         end if
+         hmass = 0.0_RKIND
+         do row = 1, hnt
+            hmass = max(hmass, relative_mass_residual(hm, hq(row,:), hq(row,:) + hdt*hr(row,:)))
+         end do
+         select case (trim(hname))
+         case ('lowest')
+            branch = any(hq(:,1) > 0.0_RKIND .and. abs(hq(:,1) + hdt*hr(:,1)) <= 1.0e-12_RKIND*hq(:,1))
+         case ('least_flux')
+            branch = any(hfu > 0.0_RKIND) .and. all(hfu < 1.0e-10_RKIND) .and. all(-hfd < 1.0e-10_RKIND)
+         case ('above_ground')
+            branch = hix(5) == 1 .and. hfd(1) == 0.0_RKIND .and. any(hfd < 0.0_RKIND)
+         case ('gate')
+            call ctrans(hfu, hfd, hdu, hdd, hp, hq, hix(1), hix(2) + 1, hix(3), hix(4), hix(5) == 1, hdt, hr2, &
+                        flag2)
+            branch = hix(2) - hix(3) < 1 .and. all(hr == 0.0_RKIND) .and. flag2 == 0 .and. any(hr2 /= 0.0_RKIND)
+         case default
+            branch = .false.
+         end select
+         write(*,'(a,a,a,5i4,2(a,es9.2))') 'measured hand column ', trim(hname), ': ktype kcbot kctop kdtop '// &
+            'lddraf', hix, ', |ctr - variant|/max ', hworst, ', mass residual ', hmass
+         call check(flag == 0 .and. hworst <= 1.0e-12_RKIND, 'hand column '//trim(hname)// &
+                    ': cu_ntiedtke_ctrans_run equals the variant within 1e-12 of its largest tendency')
+         call check(hmass <= 1.0e-12_RKIND, 'hand column '//trim(hname)//': cuctracer conserves mass on dp/g')
+         call check(branch, 'hand column '//trim(hname)//': the routine runs the branch')
+      end do
+      call check(ios == 0 .and. c == ncase + 1, 'hand columns: every case is read whole')
+      close(u)
+   end subroutine hand_columns
 
    ! cu_ntiedtke_ctrans_run on one column given as new Tiedtke's exports (k = 1 at the ground), turned top-down,
    ! with the gases q_in(n,k) as they are, no scavenging and the indices given; r(n,k) is its tendency
