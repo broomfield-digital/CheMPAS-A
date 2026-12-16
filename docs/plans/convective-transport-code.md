@@ -5,16 +5,17 @@
 Refreshed on 2026-12-15, after the merge of `chempas-a` (`c59bb862`). The shared
 foundation that the first version sketched is now code on `chempas-a`, so §5
 points to it rather than sketching it. Sections 6 and 7 cover the convective
-code. C2 and C3 have landed, and §6.1 to §6.3, §6.6 and §6.8 now show the
-new-Tiedtke code as C3 recorded it. The rest of §6 and §7 are still
-sketches. Sketches are proposals: names and signatures may change in review.
+code. C2 and C3 have landed: §6.1 to §6.3, §6.5, §6.6 and §6.8 now show the
+code as C3 recorded it, and §7 the harness at C3 with the files planned for
+C4 to C6. The rest of §6 is still sketches. Sketches are proposals: names and
+signatures may change in review.
 
 ## 1 · Legend
 
 ```mermaid
 flowchart LR
     E["⚪ ON chempas-a<br/>landed with PR #43<br/>(PBL gas transport)"]:::existing
-    C["🟢 PLANNED<br/>chempas-a-convect · #41"]:::cu
+    C["🟢 ON chempas-a-convect · #41<br/>C2, C3 landed · C4 to C6 planned"]:::cu
     X["🟥 REJECTED AT INIT<br/>while gas transport is on"]:::bad
     classDef existing fill:#f3f4f6,stroke:#6b7280,color:#111827
     classDef cu fill:#dcfce7,stroke:#15803d,stroke-width:2px,color:#052e16
@@ -130,20 +131,20 @@ sequenceDiagram
 | `chemistry/musica/mpas_chem_transport_map.F`, `mpas_atm_chemistry.F` | `build_transport_map`: the map of independently transported gases to scalar indices, published through `block % dimensions` (`nMicmTransport`, `micmTransportIndex`). It excludes host-bound H2O and prescribed O2/N2, and rejects out-of-range, non-chemistry and duplicate indices. |
 | `physics/mpas_atmphys_tracer_transport.F` | `tracer_transport_assemble_columns`: q0 → `pbl_gas_apply` → `cu_gas_apply` on scratch copies, `R_cu = (q2 − q1)/dt`, per-process budgets (`TRANSPORT_CU`). `tracer_transport_add_tend` adds `(R_pbl + R_cu)*rho_zz` once. |
 | `physics/mpas_atmphys_tracer_column.F` | `column_dry_mass` (`zz*rho_zz*dz`), `column_flux_divergence`, `transport_budget_t` with `budget_accumulate`, and `tracer_transport_check_capability`, which logs and stops the model. |
-| `physics/mpas_atmphys_cu_gas.F` | The stub to replace: `cu_gas_init(block, nTransport)`, `cu_gas_enabled()`, `cu_gas_active(iCell)`, `cu_gas_apply(iCell, dt, m_d, q)`, `cu_gas_finalize()`. |
+| `physics/mpas_atmphys_cu_gas.F` | Landed as a disabled stub with `cu_gas_init(block, nTransport)`, `cu_gas_enabled()`, `cu_gas_active(iCell)`, `cu_gas_apply(iCell, dt, m_d, q)` and `cu_gas_finalize()`. C2 and C3 replaced its body and kept these entry points (§6.2, §6.3, §6.5). |
 | `physics/mpas_atmphys_pbl_edmf.F` | `pbl_edmf_column(dt, m_d, Mu, Eu, Nd, Ed, q, nsub, ok)`: generic plume transport with compensation and substeps (§6.5). |
 | `physics/mpas_atmphys_pbl_gas.F` | The pattern to mirror: module-memory cache per owned column, `pbl_gas_cache_refreshed(time_s, interval_s)`, `pbl_gas_begin_step(dt)`, and `pbl_gas_operator_valid(age, dt, interval)`. Its convection gate is lifted per qualified pair (§6.2). |
 | `physics/apply_mmm_patches.sh`, `physics/patches/mmm-physics/` | Hash-checked MMM-physics patches (`MANIFEST`, `LICENSE`). Revert them before `checkout_externals`, which skips every external while any one has local changes. |
-| `Registry.xml` | `config_micm_pbl_transport` and `config_micm_transport_budget`, next to which `config_micm_convective_transport` goes. |
+| `Registry.xml` | `config_micm_pbl_transport` and `config_micm_transport_budget`. C3 added `config_micm_convective_transport` next to them (§6.1). |
 
 ## 6 · 🟢 Convective code
 
 C2 and C3 have landed ([C3 record](convective-transport.md#c3-record)).
-§6.1 to §6.3, §6.6 and §6.8 show the code on `chempas-a-convect`, in excerpts,
-in place of the sketches the
-[C3 plan](convective-transport.md#c3-plan-new-tiedtke) superseded. §6.4,
-§6.5 and §6.9 describe C2's operator and the planned cadence. §6.7 is still a
-sketch for C4.
+§6.1 to §6.3, §6.5, §6.6 and §6.8 show the code on `chempas-a-convect`, in
+excerpts, in place of the sketches the
+[C3 plan](convective-transport.md#c3-plan-new-tiedtke) superseded. §6.4 and
+§6.9 describe C2's operator and the planned cadence. §6.7 is still a sketch
+for C4.
 
 ### 6.1 Namelist option
 
@@ -330,22 +331,27 @@ layer, with `Du`, `Dd ≥ 0`. When a scheme exports detrainment, take `Eu` and
 ### 6.5 Apply: reuse `pbl_edmf_column`
 
 ```fortran
-! 🟢 C2/C3 · mpas_atmphys_cu_gas.F :: cu_gas_apply (replaces the stub body)
+! 🟢 C2 · mpas_atmphys_cu_gas.F :: cu_gas_apply (the module uses pbl_edmf_column from mpas_atmphys_pbl_edmf)
  subroutine cu_gas_apply(iCell,dt,m_d,q)
- use mpas_atmphys_pbl_edmf,only: pbl_edmf_column      ! or a shared home for it: builder's call, PBL bitwise unchanged
  integer,intent(in):: iCell
- real(kind=RKIND),intent(in):: dt                     ! model dt, never dt_cu
- real(kind=RKIND),intent(in),dimension(:):: m_d       ! dry layer mass [kg m-2]
- real(kind=RKIND),intent(inout),dimension(:,:):: q    ! (nTransport,nz): q1 from PBL in, q2 out
- integer:: nsub
+ real(kind=RKIND),intent(in):: dt                       ! model time step [s]
+ real(kind=RKIND),intent(in),dimension(:):: m_d         ! dry layer mass [kg m-2]
+ real(kind=RKIND),intent(inout),dimension(:,:):: q      ! (nTransport,nVertLevels), after PBL transport
  logical:: ok
+ integer:: nsub
 
- if(.not.active_cache(iCell)) return
- call pbl_edmf_column(dt,m_d,mu_cache(:,:,iCell),eu_cache(:,:,iCell), &
-                      nd_cache(:,:,iCell),ed_cache(:,:,iCell),q,nsub,ok)
- if(.not.ok) call cu_gas_operator_failure(iCell)      ! fatal: never clip or floor
+ call pbl_edmf_column(dt,m_d,mu_cache(:,:,iCell),eu_cache(:,:,iCell),nd_cache(:,:,iCell),ed_cache(:,:,iCell), &
+                      q,nsub,ok)
+ if(.not.ok) call physics_error_fatal('[transport] CU: convective mass-flux operator for MICM gases needs more '// &
+                                      'than 1e4 substeps (non-finite or implausible plume mass flux), or a dry '// &
+                                      'layer mass m_d is not positive')
+
  end subroutine cu_gas_apply
 ```
+
+There is no activity guard inside: `tracer_transport_assemble_columns` calls
+`cu_gas_apply` only for a column with `cu_gas_active(iCell)`. A failure stops
+the model; the gases are never clipped or floored.
 
 `pbl_edmf_column` takes any number of plumes, so the deep and shallow
 Grell-Freitas plumes can stay separate (`np = 2`) instead of being summed.
@@ -550,20 +556,34 @@ testing/chemistry_transport/
 ├── qualification_record.py              ⚪ provenance and manifests
 ├── model_doubles/
 │   ├── mpas_atmphys_pbl_gas.F           ⚪
-│   └── mpas_atmphys_cu_gas.F            🟢 C2: source / plume / off modes
+│   └── mpas_atmphys_cu_gas.F            🟢 C2: source / plume / off modes; C3: capture of new Tiedtke's raw exports
 ├── columns/
 │   ├── diffusion_*.txt                  ⚪
-│   └── plume_*.txt, ntiedtke_*.txt      🟢 C2/C3: hand cases and captured operators, exact references
+│   ├── plume_*.txt                      🟢 C2: hand plume cases, exact rational references
+│   ├── ntiedtke_*.txt                   🟢 C3: seven captured new Tiedtke columns, references, cuctracer cross-check
+│   ├── ntiedtke_reference.py            🟢 C3: capture reader, adapter, decimal reference, one-step variants
+│   ├── make_ntiedtke_fixtures.py        🟢 C3: the seven fixtures from the captures
+│   └── make_cuctracer_hand.py, cuctracer_hand.txt   🟢 C3: hand columns for cuctracer's other branches
 ├── unit/
 │   ├── test_pbl_edmf.F90 …              ⚪
-│   ├── test_cu_gas.F90                  🟢 capability, cache, stamp/age, apply
-│   ├── test_cu_ntiedtke_export.F90      🟢 C3: patched cu_ntiedtke_run exports vs. its own tendencies
-│   └── test_cu_ctracer_reference.F90    🟢 C3: pbl_edmf_column vs. cuctracer, scavenging off, one step
+│   ├── test_cu_gas.F90                  🟢 C2/C3: operator, held operator, new Tiedtke's adapter and store, capability
+│   ├── ntiedtke_column.F90              🟢 C3: synthetic columns through the wrapper and cu_ntiedtke_run
+│   ├── test_cu_ntiedtke_export.F90      🟢 C3: the patched scheme's exports, passive and consistent, through the wrapper; the adapter on them
+│   ├── test_cu_ntiedtke_column.F90      🟢 C3: the stored operator on the captured fixtures vs. their references
+│   ├── test_cu_ctracer_reference.F90    🟢 C3: Fowler's cuctracer (reference/, verbatim) vs. the Python variant
+│   │                                       that reproduces it, within 1e-12; production vs. cuctracer, frozen L1 bound
+│   └── reference/cu_ntiedtke_ctrans.F90 🟢 C3: cuctracer, verbatim, with its LICENSE and README
+├── test_ntiedtke_reference.py           🟢 C3: the reference, and the fixtures made again from their inputs
+├── build_model.sh                       🟢 C3: model build from tracked files, with provenance (--doubles)
 ├── prepare_global_120km.sh              🟢 C3: stage MPAS-GOCART2G inputs, checksums, init regeneration
-├── check_cu_ntiedtke.sh                 🟢 C3: on/off pairs, conservation, redistribution, YSU coupled
-├── check_cu_gf.sh                       🟢 C4: deep/shallow/combined, MYNN EDMF
-├── check_cu_{intervals,restart,mpi,chemistry_intervals}.sh   🟢 C5
-└── run_cu_qualification.sh              🟢 C6
+├── make_global_gas_init.py              🟢 C3: MICM gas profiles in a global init file
+├── measure_cu_ntiedtke.py               🟢 C3: census and measurements of a capture
+├── cu_cases.sh                          🟢 C3: shared helpers that stage and run the 120-km cases
+├── check_cu_ntiedtke.{sh,py}            🟢 C3: eight cases: off vs. the base run, cu, cu-zero, cu-ysu, four gates
+├── test_check_cu_ntiedtke.py            🟢 C3: the checker's self-test in the test_*.py sweep
+├── check_cu_gf.sh                       🟢 C4 (planned): deep/shallow/combined, MYNN EDMF
+├── check_cu_{intervals,restart,mpi,chemistry_intervals}.sh   🟢 C5 (planned)
+└── run_cu_qualification.sh              🟢 C6 (planned)
 ```
 
 The thresholds stay those of the PBL plan, frozen in `check_budget.py`: the

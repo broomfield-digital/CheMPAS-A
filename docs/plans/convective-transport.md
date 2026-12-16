@@ -5,7 +5,10 @@ landed on 2026-12-15 with no scheme connected; see
 [Work and tracking](#work-and-tracking). C3 followed on 2026-12-15 (see the
 [C3 record](#c3-record)). `config_micm_convective_transport` now transports
 the MICM gases with new Tiedtke at the default convection interval, alone or
-with YSU's PBL gas transport, qualified on the 120-km global case. C4 to C6
+with YSU's PBL gas transport, qualified on the 120-km global case. Three
+decisions taken during C3 by the executor of the plan (Claude), and one open
+design question, await the user's confirmation
+([list](#decisions-awaiting-the-users-confirmation)). C4 to C6
 are not started. The plan was
 refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
@@ -331,7 +334,9 @@ Requirements kept from the original plan:
     overwriting an earlier report.
 - [x] C3: new Tiedtke ([Scheme stages](#scheme-stages),
   [C3 plan](#c3-plan-new-tiedtke)), 2026-12-15, commits
-  `729c5693..0e63e994` and this record ([C3 record](#c3-record)).
+  `729c5693..0e63e994` and this record ([C3 record](#c3-record)); after the
+  whole-branch review, its fixes `25bee266..3af10ea5`, requalified, and
+  their record.
   - `config_micm_convective_transport`, capability table, capture, stamp and
     age check.
   - New Tiedtke at the default convection interval, alone or with YSU's PBL
@@ -339,17 +344,28 @@ Requirements kept from the original plan:
     requested with any other convection scheme, PBL scheme or convection
     interval stops at initialization.
   - Two adapter rules were amended from captured data: zero plume water on
-    a face with flux, and detrainment exported outside the plume.
+    a face with flux, and detrainment exported outside the plume. The
+    executor of the plan (Claude) amended both and accepted the humidity
+    terms above 1 percent. These three decisions, and the compensation of
+    downdrafts as an open design question, await the user's confirmation
+    ([Decisions awaiting the user's confirmation](#decisions-awaiting-the-users-confirmation)).
   - Evidence (GCC, Orion), with run data in `~/Data/CheMPAS-A/c3-dev/`:
-    - the 120-km qualification, all eight cases PASS (186 checks), in
-      `qual-0e63e994`, with the production model `model-qual2` (SHA-256
-      `1318bc84e2b8ef75ca9bae4ae69f8f8a694dc49aa8a484bf0b5a84ff8b6349b2`);
+    - the 120-km qualification after the review's fixes, all eight cases
+      PASS (186 checks), in `qual-3af10ea`, with the production model
+      `model-qual3` (SHA-256
+      `163e9f8948f3eb13844c8875e37ce9f76df54b7e365e5be9e56c11191bd9ac0f`),
+      built from `3af10ea5`; the stage's run, `qual-0e63e994` with
+      `model-qual2` (SHA-256
+      `1318bc84e2b8ef75ca9bae4ae69f8f8a694dc49aa8a484bf0b5a84ff8b6349b2`),
+      stays recorded;
     - censuses of 3 and of all 30 convection calls, 0 rejected columns, 0
-      closures, in `census/ntiedtke_census{,_all}.{json,md}`;
+      closures, in `census/ntiedtke_census{,_all}.{json,md}`, made again at
+      `3af10ea5` as `census/ntiedtke_census{,_all}.3af10ea.{json,md}`;
     - the cross-check against `cuctracer`, in
-      `census/ntiedtke_measurements.{json,md}`;
-    - Fortran unit suite 17 of 17, and Python self-tests 6 of 6 plus the
-      checker's own.
+      `census/ntiedtke_measurements.{json,md}`, made again at `3af10ea5` as
+      `census/ntiedtke_measurements.3af10ea.{json,md}`;
+    - at `3af10ea5`: Fortran unit suite 17 of 17, and Python self-tests 7 of
+      7 (`test_*.py`) plus the checker's own (66 scenarios).
 
     The other models are listed under [Models](#models).
 - [ ] C4: Grell-Freitas deep and shallow, with MYNN EDMF
@@ -843,8 +859,9 @@ Nothing in `src/` changes, so the model built here is the stage's base.
   Exported detrainment in a layer that touches no face with that plume's flux
   is not part of the final plume, and the adapter drops it. The scheme
   rescales and fixes up `pmfude_rate` only from `kctop-1` down, and its own
-  tendencies read it only there; above that the array keeps what an earlier
-  pass of `cuascn` left. Task 9's first six-hour run stopped on such a column
+  tendencies read it only there; a value above that level is never revised
+  or read by the scheme, and a layer with no flux on either face has no mass
+  to detrain. Task 9's first six-hour run stopped on such a column
   at the 13th convection call: 2 of 734,781 columns over the 30 calls, both
   shallow, with 6.15 and 0.447 times the column's largest flux in the second
   layer above the plume top. Task 7's capture of calls 6, 18 and 30 held
@@ -1126,9 +1143,10 @@ Nothing in `src/` changes, so the model built here is the stage's base.
 Recorded on 2026-12-15, on Orion: GCC, double precision, MUSICA on, one
 OpenMP thread. Run data are under `~/Data/CheMPAS-A/c3-dev/`, on an external
 drive, through an ext4 image. The
-[qualification](#qualification-on-the-120-km-case) numbers come from that run's
-`summary.md`. After a rebuild and a new run, replace that subsection and the
-production model's row in [Models](#models) from the new summary.
+[qualification](#qualification-on-the-120-km-case) numbers come from each
+run's own `summary.md`. After a rebuild and a new run, the model's row is
+added to [Models](#models) and the run, with its date, to the qualification;
+earlier rows and runs stay as recorded.
 
 ### Commits
 
@@ -1150,9 +1168,14 @@ production model's row in [Models](#models) from the new summary.
 | `486b2f2e` | docs: exported detrainment outside the plume is not part of it (#41) |
 | `dce5d967` | physics: drop new Tiedtke detrainment exported outside the plume (#41) |
 | `0e63e994` | testing: qualify convective gas transport with new Tiedtke on the 120-km case (#41) |
+| `25bee266` | physics: state only what the scheme shows, trim the stop message, reject a partial plume export (#41) |
+| `3af10ea5` | testing: tie the fixtures to the reference, cover cuctracer's branches and the rejections, record checks not made (#41) |
 
 The `docs` commits amend this plan; the last one before this record is
-`486b2f2e`.
+`486b2f2e`. `e3a70a6f` is this record. `25bee266` and `3af10ea5` fix the
+findings of the whole-branch review of `ca54c8cf..e3a70a6f`; the `docs`
+commit that follows them brings this record up to date and appends the
+[later run](#later-run-after-the-final-reviews-fixes-2026-12-15).
 
 ### Models
 
@@ -1164,18 +1187,35 @@ All are built by `build_model.sh` from tracked files, each with an empty
 | `model-base` | `ca54c8cf` | `39521c0992f409ecdf88d3873fea5e848da08bb52e4444892f99a8abacdb0c79` | `runs/base-off`, the reference from before the stage |
 | `model-doubles` | `4da60d2d` | `239fb22a93fb13f801f8405d58e330eb1ad90682e10abdace8c76073785fc67b` | the captures `runs/capture-6h` and `diag-refresh13/capture-all` |
 | `model-qual` | `52d20066` | `1392cba23aba5f0fd48528bf2a4de150eeac667e32f2b166d1f0cf18441a5050` | the first qualification run, which stopped (`qual-trial-12365c16`) |
-| `model-qual2` | `dce5d967` | `1318bc84e2b8ef75ca9bae4ae69f8f8a694dc49aa8a484bf0b5a84ff8b6349b2` | the qualification run below |
+| `model-qual2` | `dce5d967` | `1318bc84e2b8ef75ca9bae4ae69f8f8a694dc49aa8a484bf0b5a84ff8b6349b2` | the stage's qualification run (`qual-0e63e994`) |
+| `model-qual3` | `3af10ea5` | `163e9f8948f3eb13844c8875e37ce9f76df54b7e365e5be9e56c11191bd9ac0f` | the later run after the review's fixes (`qual-3af10ea`) |
 
-The doubles model puts test doubles in place of `mpas_atmphys_cu_gas.F` and
-`mpas_atmphys_pbl_gas.F`. Its source differs from that of `model-qual` and
-`model-qual2` only in `mpas_atmphys_cu_gas.F`. The capture double
-records the exports before any adapter runs, so both captures stay valid
-after the adapter changed.
+The doubles build (`build_model.sh --doubles`) replaces
+`mpas_atmphys_cu_gas.F` and `mpas_atmphys_pbl_gas.F` with the test doubles in
+`testing/chemistry_transport/model_doubles/`, and appends one prerequisite
+line to the build tree's physics `Makefile`. Between the revisions of
+`model-doubles`, `model-qual` and `model-qual2` (`4da60d2d`, `52d20066`,
+`dce5d967`), the only tracked file under `src/` or the `Makefile` that
+differs is `mpas_atmphys_cu_gas.F`, which the doubles build replaces.
+Between `dce5d967` and `3af10ea5` (`model-qual3`), five tracked files under
+`src/` differ: `Registry.xml` (two option descriptions),
+`mpas_atmphys_cu_gas.F` (a comment), `mpas_atmphys_driver_convection.F` (the
+stop message), `physics_wrf/module_cu_ntiedtke.F` (an error, before the
+scheme runs, when only some of the seven plume exports are present) and the
+MMM-physics patch README. None of them changes what the scheme exports when
+all seven are present. The capture double records the exports before any
+adapter runs, so both captures stay valid after the adapter changed.
+
+`model-qual3`'s `externals-sha256.txt` lists the 41 source files of the
+externals; `model-qual2`'s also listed the build products left in them by
+earlier builds (`*.o`, `*.mod`), which `make clean` removes. The 41 source
+hashes are equal in both.
 
 ### Qualification on the 120-km case
 
-This subsection is specific to one run. Replace it from the new run's
-`summary.md` after a rebuild.
+Two runs are recorded: the stage's, from `0e63e994`, and a
+[later run](#later-run-after-the-final-reviews-fixes-2026-12-15) after the
+final review's fixes. Each run's numbers come from its own `summary.md`.
 
 - Command, from `0e63e994`, in the toolchain's environment:
   `testing/chemistry_transport/check_cu_ntiedtke.sh ~/Data/CheMPAS-A/c3-dev/global120 ~/Data/CheMPAS-A/c3-dev/qual-0e63e994 ~/Data/CheMPAS-A/c3-dev/model-qual2/build/atmosphere_model ~/Data/CheMPAS-A/c3-dev/runs/base-off`.
@@ -1228,8 +1268,10 @@ Budgets, per gas. Per line, |rel| and the column residual must be at most
 | `cu-ysu` | CU | qNO2 | 30 | `2.64e-19` | `4.17e-16` | `3.01e-18` |
 | `cu-ysu` | CU | qNO | 30 | `2.83e-18` | `1.26e-15` | `3.36e-17` |
 
-- Every budget and census line has `refresh = t` and `dt = 720`.
-- Active columns are 16,097 to 26,572 per step.
+- Every budget line has `refresh = t` and `dt = 720`. Every census line
+  has `refresh = t`; census lines carry no `dt`.
+- On the CU budget lines, active columns are 16,097 to 26,572 per step. The
+  PBL budget lines of `cu-ysu` count all 40,962 columns.
 - The census counts deep, shallow and mid-level columns at every step:
   deep from 849 to 3,892, closures 0. At each of the 30 calls, the per-type
   counts equal those of the 30-call capture.
@@ -1255,7 +1297,80 @@ near its initial minimum of `1e-12` kg/kg, so air carried up from lower
 layers changes it by orders of magnitude. `qNO2` starts uniform at `1e-9`
 kg/kg, so transport must leave it unchanged.
 
+#### Later run, after the final review's fixes (2026-12-15)
+
+The review's fixes changed production source (`25bee266`), so `model-qual2`
+no longer matched the tree. The model was rebuilt and the qualification run
+again; the run above stays as recorded. Numbers from
+`qual-3af10ea/summary.md`.
+
+- Command, from `3af10ea5` with nothing uncommitted but four untracked
+  files outside the build (`CLAUDE.md`, `scripts/__pycache__/`,
+  `testing/chemistry_transport/plot_supercell_baseline.py`,
+  `testing/chemistry_transport/results/`), in the toolchain's environment:
+  `testing/chemistry_transport/check_cu_ntiedtke.sh ~/Data/CheMPAS-A/c3-dev/global120 ~/Data/CheMPAS-A/c3-dev/qual-3af10ea ~/Data/CheMPAS-A/c3-dev/model-qual3/build/atmosphere_model ~/Data/CheMPAS-A/c3-dev/runs/base-off`.
+- Model: `model-qual3`, SHA-256 `163e9f89...`, built from `3af10ea5` by
+  `build_model.sh`, with an empty `source.patch`. No file under `src/` or
+  the `Makefile` changed since that revision.
+- Run root: `~/Data/CheMPAS-A/c3-dev/qual-3af10ea`.
+- Result: PASS for every case, 186 checks, exit status 0, no check left
+  unmade. The cases ran from 05:52:01 to 06:05:54 UTC on 2026-12-16
+  (22:52 to 23:05 local time on 2026-12-15).
+
+| Case | Checks | Wall time |
+| --- | --- | --- |
+| `off` | 27 of 27 | 4:08.22 |
+| `cu` | 43 of 43 | 4:23.37 |
+| `cu-zero` | 31 of 31 | 0:51.04 |
+| `cu-ysu` | 49 of 49 | 4:15.85 |
+| `gate-pbl-only` | 9 of 9 | 0:03.40 |
+| `gate-mynn` | 9 of 9 | 0:03.18 |
+| `gate-kf` | 9 of 9 | 0:03.49 |
+| `gate-interval` | 9 of 9 | 0:03.24 |
+
+Each case ran what it ran in the run above: the same time steps,
+convection calls, transport line, schemes, `DT_CU` and no record replaced
+by defaults. Each gate stopped with exit status 6 before any step, with the
+same message.
+
+- Budgets: every row of the budget table equals the run above, to the
+  digits printed, for `cu`, `cu-zero` and `cu-ysu`, CU and PBL. The largest
+  `max abs(rel)` is `6.14e-18` (`cu-ysu`, PBL, qNO), the largest column
+  residual `2.27e-15`, the largest `sum abs(rel)` `6.12e-17`.
+- Census: the census tables of `cu`, `cu-zero` and `cu-ysu` equal the run
+  above line by line: deep from 849 to 3,892, closures 0. On the CU budget
+  lines, active columns are 16,097 to 26,572 per step; the PBL lines of
+  `cu-ysu` count 40,962.
+- Against other runs:
+  - `off` is bitwise equal to `runs/base-off` in all 14 history and all 299
+    restart variables;
+  - in `cu` and `cu-ysu`, every non-gas variable is bitwise equal to `off`
+    (11 history and 296 restart variables each);
+  - `qNO2` equals `off` within `atol 1e-20`, `rtol 1e-12`, with 0 values
+    outside: largest difference `4.343e-24` (`cu`) and `4.756e-24`
+    (`cu-ysu`);
+  - qNO and qO3 differ from `off` by more than `1e-3` with the same largest
+    values, places and times as the run above: `cu` qNO 957.1, qO3 0.7687;
+    `cu-ysu` qNO 901.2, qO3 0.7684.
+- Gases: no value below the nonnegativity floor; in `cu-zero`, `qNO2` is
+  exactly zero at both records and in the restart file.
+
+Beyond the summary, `check_cu_ntiedtke.py pair --all-fields` compared each
+of `off`, `cu`, `cu-zero` and `cu-ysu` with the same case of
+`qual-0e63e994`: every variable of `history.nc` (14) and of the restart
+file (299) is bitwise identical. Reports in
+`c3-dev/tmp/fixwave/sectionD/`.
+
 ### Two rules amended from captured data
+
+Both amendments were decided by the executor of the plan (Claude) during the
+run, from the scheme's source and the captured columns. The stage's
+constraint is to stop and report a real column that the adapter rejects, and
+to change no rule to pass. The second amendment is exactly such a case: the
+rule was changed and the run made again under the user's instruction to work
+through to completion. The final review checked both readings against
+`cu_ntiedtke.F90`. The user's confirmation of both is pending
+([Decisions awaiting the user's confirmation](#decisions-awaiting-the-users-confirmation)).
 
 1. **Zero plume water on a face with flux** (`5cc846f8`, `dcb601c8`).
    - **The scheme.** `cuascn` zeroes the updraft's water at the lowest half
@@ -1270,9 +1385,13 @@ kg/kg, so transport must leave it unchanged.
      1 of every mid-level column, one face per column, and no other face:
      33,621 in calls 6, 18 and 30; 339,427 in all 30 calls.
 2. **Detrainment exported outside the plume** (`486b2f2e`, `dce5d967`).
-   - **The scheme.** It rescales and fixes up its updraft detrainment rate
-     only from `kctop-1` down, and its own tendencies read it only there.
-     Above that, the array keeps what an earlier pass of `cuascn` left.
+   - **The scheme.** It rescales its updraft detrainment rate
+     (`cu_ntiedtke.F90:836-843`) and fixes it up (`:944-948`) only for
+     `jk >= kctop-1`, and its own tendencies read it only there. A value
+     above that level is never revised or read by the scheme, and a layer
+     with no flux on either face has no mass to detrain. Where such a value
+     comes from is not established: `cumastrn` calls `cuascn` once (`:618`),
+     and `cuascn` zeroes `pmfude_rate` on entry (`:2028`).
      `cuctracer` also copies the rate only for `jk >= kctop-1`. The scheme
      clears the downdraft's rate itself where no flux enters a layer from
      above.
@@ -1308,6 +1427,17 @@ Two captures, both by the doubles model with `CHEMPAS_TEST_CU_GAS=capture` at
 - `diag-refresh13/capture-all`: all 30 calls of six hours; data in
   `c3-dev/census/ntiedtke_census_all.{json,md}`. The seventh fixture,
   `ntiedtke_detrainment_outside.txt`, comes from this capture.
+
+Both censuses were made again at `3af10ea5`, beside the earlier files, as
+`c3-dev/census/ntiedtke_census.3af10ea.{json,md}` and
+`ntiedtke_census_all.3af10ea.{json,md}`. Every value of each JSON equals the
+earlier one. Each markdown differs in two lines: the heading of the last
+plume-water column, "equal to qv(3) and not to qv(3)/(1+qv(3))" (a match to
+the mixing ratio now counts only where it is not also one to the specific
+humidity; both counts are 0), and the path of the JSON in its last line. At
+`3af10ea5`, `make_ntiedtke_fixtures.py` on both captures writes all seven
+fixtures byte for byte as committed. The earlier files stay as the evidence
+the stage rests on.
 
 | Columns | calls 6, 18, 30 | all 30 calls |
 | --- | --- | --- |
@@ -1357,7 +1487,12 @@ deep 0.461, shallow 1.34, mid-level 0.188. Columns with a downdraft: deep
 ### Measurements against cuctracer
 
 From the three-call capture only (calls 6, 18 and 30 of 30; 74,834 columns).
-Data: `c3-dev/census/ntiedtke_measurements.{json,md}`.
+Data: `c3-dev/census/ntiedtke_measurements.{json,md}`. Made again at
+`3af10ea5` as `ntiedtke_measurements.3af10ea.{json,md}`: every measured
+value is equal. The JSON's record of each switch no longer holds the
+variant's fields `coordinates` and `fractions`, which nothing read and which
+are removed; its `flux_set` still names the coordinates. The markdown
+differs only in the path of the JSON in its last line.
 
 How to read the tables:
 - Each entry is the mass-weighted relative L1 difference of one-step
@@ -1446,7 +1581,11 @@ Production substeps instead.
 
 These come from the three-call capture, measured by Task 8. The plan
 expected them below 1 percent and made a larger value a finding to report
-before Task 9. They were reported and accepted at that gate. As measured:
+before Task 9. Three terms are larger than 1 percent: the face statistic
+on weak mid-level faces, the tendency against the environment-only form in a
+weak mid-level column, and the tendency against no conversion. The executor
+of the plan (Claude) accepted them at that gate, for the reasons given below
+the table, and went on. The user has not yet confirmed it. As measured:
 
 | Term | Largest | Below 1 % |
 | --- | --- | --- |
@@ -1464,6 +1603,34 @@ before Task 9. They were reported and accepted at that gate. As measured:
   the plume's and the environment's dry fractions differ from 1 by the
   specific humidity of the air. At the deep and shallow median it is 1.1 to
   1.6 %; at the largest, 1.8 to 2.5 %. These are the values as measured.
+
+### Decisions awaiting the user's confirmation
+
+The executor of the plan (Claude) took the first three during the stage. The
+final review found them sound against the scheme's source. The user has not
+confirmed any of them yet.
+
+1. **The zero plume-water rule**
+   ([Two rules amended](#two-rules-amended-from-captured-data), 1). A face
+   with flux and plume water exactly zero takes the dry fraction of the
+   layer the air leaves.
+2. **The rule that drops detrainment outside the plume** (the same
+   subsection, 2). For both plumes, exported detrainment in a layer that
+   touches no face with that plume's flux is dropped before the closing
+   rule. Its cost if wrong: a real detrainment above the plume top would be
+   ignored silently. The model neither stops nor counts it; only the
+   offline census of a capture (`measure_cu_ntiedtke.py`) counts such
+   columns.
+3. **The humidity gate** ([Humidity terms](#humidity-terms)). Three terms
+   larger than 1 percent were accepted, and the stage went on to its
+   qualification.
+
+A separate open design question, not a decision taken: **the compensation
+of downdrafts**. Production compensates each plume upwind. `cuctracer`, and
+the scheme's own heat and moisture transport, compensate with the net flux
+with the layer above. It is the largest difference from `cuctracer`
+([Measurements against cuctracer](#measurements-against-cuctracer)). This
+stage did not change it.
 
 ### Not verified in C3
 
