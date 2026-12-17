@@ -22,6 +22,8 @@ files, and the data/provenance contract for reconstructing the example runs.
 - Dry-air mass mixing ratio as the authoritative transport and restart state,
   with optional output-only `fraction`, `percent`, `ppmv`, `ppbv`, and `pptv`
   diagnostics.
+- Optional vertical gas transport by new Tiedtke with YSU or
+  Grell-Freitas with MYNN updraft EDMF, with per-gas mass budgets.
 - Configurable chemistry cadence, MICM substeps and tolerance, reference solves,
   and bounded recovery from solver failures.
 - TUV-x photolysis driven by MPAS columns and solar geometry, with static or
@@ -71,6 +73,7 @@ toolchain.
 
 ## Run and configuration guides
 
+- [Convective gas transport and supported physics settings](docs/convective-transport.md)
 - [Getting started](https://github.com/NCAR/CheMPAS-A/wiki/Getting-Started)
 - [Features and architecture](https://github.com/NCAR/CheMPAS-A/wiki/Features-and-Architecture)
 - [Namelist reference](https://github.com/NCAR/CheMPAS-A/wiki/Configuration-Reference)
@@ -93,8 +96,8 @@ The resulting archive remains `src/core_atmosphere/chemistry/libchem.a`.
 
 Implementation plans for gas-phase physics are tracked on the feature branches:
 [PBL transport](https://github.com/broomfield-digital/CheMPAS-A/blob/chempas-a-pbl-complete/docs/plans/pbl-transport.md)
-and [convective transport](https://github.com/NCAR/CheMPAS-A/blob/chempas-a-convect/docs/plans/convective-transport.md).
-These plans describe pending work and qualification requirements.
+and [convective transport](docs/plans/convective-transport.md).
+The plans record numerical tests, results and open questions.
 
 ## MPAS
 

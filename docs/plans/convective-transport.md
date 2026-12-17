@@ -1,10 +1,11 @@
 # Implementation plan: convective transport of MICM tracers
 
-The [C5 record](#c5-record) covers convection and chemistry intervals,
-the restart clock and MPI decomposition. It extends [new Tiedtke with
-YSU](#c3-record) and [Grell-Freitas with MYNN updraft EDMF](#c4-record)
-on the 120-km global case. The [C3 questions](#decisions-awaiting-the-users-confirmation)
-remain open. C6 covers coupled reactive chemistry and final qualification.
+The [C6 record](#c6-record) covers coupled LNOx and Chapman/NOx on
+the 120-km global case. See the [user guide and supported settings](../convective-transport.md)
+and the [per-gas results](convective-transport-c6.csv). Earlier records
+cover [new Tiedtke with YSU](#c3-record), [Grell-Freitas with MYNN
+updraft EDMF](#c4-record) and [cadence, restart and MPI](#c5-record).
+The [C3 questions](#decisions-awaiting-the-users-confirmation) remain open.
 
 The plan was refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
@@ -392,10 +393,12 @@ Requirements kept from the original plan:
   code. The C3 measurement and other nonblocking cleanup items remain open.
 - [x] C5 completed on 2026-12-16. Both pairs passed the [cadence, chemistry
   interval, restart and MPI checks](#c5-record).
-- [ ] C6: coupled reactive runs, the final qualification, and close #41.
-  - Reactive runs with the LNOx invariants and Chapman/NOx.
-  - A GCC eight-rank qualification run, with recorded results.
-  - The supported-configuration table and a user guide.
+- [x] C6 coupled reactive qualification completed on this branch on
+  2026-12-16. Both pairs passed the [eight-rank GCC runs](#c6-record).
+  The [user guide](../convective-transport.md) lists supported settings.
+- [ ] Close [NCAR #41](https://github.com/NCAR/CheMPAS-A/issues/41).
+  The upstream branch predates these changes. The issue also lists
+  Clang/Flang, which the refreshed qualification plan defers.
 
 Deferred: Kain-Fritsch, original Tiedtke, Clang/Flang, OpenMP threading, a
 bump of the MMM-physics pin, and scavenging and wet deposition (with emissions
@@ -2108,6 +2111,207 @@ python "$tests/check_cu_cadence.py" "$data/global120" "$work/qual" \
 CHEMPAS_RI_SET=cu "$tests/check_realized_increment.sh" "$baseline" \
     "$work/realized" "$work/double/build/atmosphere_model"
 ```
+
+## C6 record
+
+On 2026-12-16 the [two supported physics pairs](../convective-transport.md#enable-a-supported-configuration)
+passed the coupled GCC qualification on this branch. There were eight
+runs, each on eight MPI ranks. Both LNOx and Chapman/NOx ran with PBL
+and CU gas transport disabled together and then enabled together.
+The [case and gas manifest](convective-transport-c6.csv) covers all
+36 case and species combinations. The final checker passed 500 checks
+and verified 180 process budget records across the four enabled cases.
+
+| Commit | Contribution |
+| --- | --- |
+| `fb20157f` | Log the largest layer change and substep count for each process and gas |
+| `dbbb4768` | Prepare the mechanisms, solar forcing and initial conditions, and record dry mass every step |
+| `c48de216` | Run the initialization rejections separately, including original Tiedtke |
+| `1658a152` | Run and check reactive cases, separate process budgets, and write the manifest |
+
+### Experiments and solver sensitivity
+
+The global case starts at 2024-10-15 00 UTC on x1.40962, with 55 layers
+and a 30 km top. Each reactive case covers **one hour**. Five 720 s
+steps give five convection calls, five chemistry solves and six complete
+history records. The existing six-hour inert tests cover longer transport
+and held operators. The reactive tests use `config_conv_interval = 'none'`.
+Lightning, emissions and external sinks are off. Each pair differs only
+in the PBL and CU gas switches. Both keep native physics active.
+
+- LNOx uses `gas_init.nc` and the reactions in `lnox_o3.yaml`, including
+  titration and the solar-zenith fallback for `jNO2` with maximum
+  `0.01 s⁻¹`. The solar angle uses the latitude and longitude of each cell.
+- Chapman/NOx uses `scripts/init_chapman_nox.py` on the GFS initial
+  state and adds zero `qO1D`. The six prognostic gases include O2.
+  TUV-x initializes four photolysis rates with grid coordinates and an
+  hourly update interval. Its first update supplies this hour. The
+  example's 45 km extension failed the top-height check on this mesh.
+  The generator instead samples the TUV-x AFGL midlatitude winter
+  profile (`profiles/atmosphere/atmmod.afglmw.100`) at 5 km edges from
+  30 through 100 km for `legacy_static`. This is a fixed test profile.
+
+**NO absolute tolerance matters as NO approaches zero at night.**
+With the distributed mechanisms, the new Tiedtke pilots with grid
+coordinates gained `9.79e-9` (LNOx) and `1.57e-6` (Chapman/NOx) in
+relative domain nitrogen over the hour. PBL and CU budgets closed.
+Every-step history in the LNOx pilot located the gain between the
+start of the third step and the PBL input. The linked MICM solver
+applies `PostSolveClamp` to negative concentrations, so a small NO
+undershoot can alter nitrogen without a host clipping message. These
+runs did not measure the internal pre-clamp values.
+
+The test generator changes just the NO `__absolute tolerance` to
+`1e-18` mol/m³ in the staged copies, from `1e-12` and `1e-10`
+respectively. With that change the drift fell to roundoff. The checker
+confirms the effective value in each log. The reaction constants,
+distributed mechanisms and acceptance thresholds are unchanged.
+The results below apply to those tighter copies. They do not establish
+the same conservation for the shipped solver settings.
+
+### Accounting at each boundary
+
+At each saved time the whole-domain mass of a gas is the sum of
+`areaCell * (zgrid[k+1] - zgrid[k]) * zz * rho_zz * q`. Each solve
+starts from that history state. PBL covers all 40,962 columns, so its
+`before` mass measures the output of chemistry. The difference gives
+the chemical change in kg. The PBL and CU budgets each compare the
+mass on their own active columns before and after mixing. Adding the
+CU increment to the PBL output gives the whole-domain post-CU mass.
+Each gas must also agree with the next history record to `1e-12`
+relative after resolved transport.
+
+For the invariants, divide each gas mass by its molar mass in kg/mol.
+Both mechanisms conserve `N = NO + NO2`. LNOx conserves
+`Ox = NO2 + O3`. Chapman/NOx conserves oxygen atoms,
+`O + O1D + 2 O2 + 3 O3 + NO + 2 NO2`. The checker tests each invariant
+across chemistry, PBL, active CU columns, the whole-domain CU update
+and resolved transport. Every history record, including those with
+both processes off, is also checked against the initial total. The
+largest relative history drift over all eight cases was `3.50e-16`.
+
+| Enabled pair and chemistry | Active CU columns per step | Peak CU layer change (kg/kg) | Largest relative column residual, either process | Largest sum of absolute relative increments | Largest relative invariant change at any boundary |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| New Tiedtke + YSU, LNOx | 16,097–23,116 | 9.3403e-8 | 1.9454e-15 | 9.6505e-18 | 1.2277e-15 |
+| New Tiedtke + YSU, Chapman/NOx | 16,097–23,116 | 1.6621e-6 | 2.2146e-15 | 1.0823e-17 | 1.2299e-15 |
+| Grell-Freitas + MYNN, LNOx | 9,870–13,273 | 3.7296e-8 | 2.2884e-15 | 9.2032e-18 | 2.1825e-15 |
+| Grell-Freitas + MYNN, Chapman/NOx | 9,870–13,273 | 5.3301e-7 | 2.1262e-15 | 6.2672e-18 | 1.1181e-15 |
+
+Each gas moved in both processes. New Tiedtke reached four substeps,
+Grell-Freitas nine, YSU one and MYNN two. The largest relative change
+for any individual gas between the post-CU total and the next history
+was `2.33e-15`. No saved gas was negative. The lowest intermediate CU
+value was about `-3.71e-33` kg/kg, within the nonnegativity
+allowance. GNU Fortran reported underflow flags on exit. The checker
+found no invalid operations, overflow, division by zero, nonfinite or
+missing fields, host clipping, incomplete solves or rank errors.
+All 16 non-gas variables for new Tiedtke and all 18 for Grell-Freitas
+were bitwise identical between each pair at all six records.
+
+In the CSV, `nt` and `gf` identify the suites and `off` rows leave the
+operator columns empty. `net_chemistry_kg` sums the separate chemical
+changes. `resolved_max_rel` compares post-CU mass to the next history.
+`max_on_off_kg_kg` compares each gas profile between the runs. For each
+process, `max_abs_rel` is the largest absolute relative increment,
+`max_residual` the largest column residual, and `accumulated` the sum
+of absolute relative increments. `max_nsub` and `max_dq` are the peak
+substeps and peak layer change in kg/kg.
+
+### Regression checks
+
+- 117 Python tests passed, including synthetic failures for the gas map,
+  substeps, incomplete records and mass accounting. The direct script
+  sweep passed. All 890 checks in 19 Fortran programs passed.
+- The eight-rank initialization tests passed 108 checks across 12
+  rejections. These cover PBL-only requests with parameterized convection,
+  both crossed PBL pairings, Kain-Fritsch, original Tiedtke, each
+  GF closure switch at a nondefault value, both unsupported MYNN settings and a 600 s
+  convection interval on each suite. Each stopped before stepping with
+  the expected message.
+- The 26 archived C5 cases passed again and reproduced their CSV.
+  Four fresh one-hour C6 runs reproduced the corresponding C5 histories.
+  Both `native-dt` controls matched all five native fields
+  at every output time. With `00:36:00` convection, both suites matched
+  the `first` histories in every variable (15 and 17 respectively).
+  Every previously logged budget field matched too.
+- The new test-double build repeated all ten [realized-increment
+  checks](#realized-increments). The largest absolute increment error
+  in the inert runs was `5.294e-23` kg/kg. The active-photolysis check
+  again distinguished post-chemistry application from a stale tendency.
+  Rereading the saved output reproduced all ten reports. The C5 values
+  agreed exactly after accounting for the changed reference path.
+
+### Evidence and reproduction
+
+The Mac used GNU Fortran 16.2.0, double precision, MPICH 5.0.2, one PIO
+writer and one thread per rank. Both builds used `fb20157f` with clean
+source and identical external source hashes. The reactive runs took
+place from 02:42:39 to 02:49:57 UTC on 2026-12-17. The input preparation
+was at `dbbb4768`. The runner was untracked when the runs started.
+Commit `1658a152` records it and the final checker. The first pass had 496
+checks. Review added explicit pairwise namelist checks and detection of
+finite NetCDF fill values. The final 500 checks reproduced the original
+CSV. Two passes on the losslessly compressed histories produced identical
+JSON and CSV. Dimensions, attributes and variable bits were compared
+before replacing each uncompressed history.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Production model | `62831697f8b33ec8d42f459de1a99f13ace6ffd5bd76c1d19d2f35e4f7009704` |
+| Test-double model | `0f7c668320bf874500b53c062e0d261e9501744e930e730bcc122fa38bd3400e` |
+| `x1.40962.init.nc` | `66610a888fc9f9214cee21badf49ebbc784b0e07312136639b7ccd1d1a3ec25a` |
+| `chapman.nc` | `faeed0e12b24de868a977ef4e758e63f5cba6cb99d2ad2636b89e964db71f697` |
+| Staged `lnox_o3.yaml` | `0124048b4371d90994f5a7ecc06f0373ec37630eb194f6024358f9794e9928a2` |
+| Staged `chapman_nox.yaml` | `1cf71bb1f41bdccb6e9af19113f645162a02598438bda659bc8737e620bcaeb1` |
+| `tuvx_upper_atm.csv` | `82ee946faefb45ede1e406445e8bcf60ed0a1851a0e19a1721bb537eb4256a66` |
+| `qual/inputs/sha256.json` including the partition, initial states and TUV-x data | `7bd074b56061a8f82a058c7525f6189ac2da7a8657e484add2d10d0ff28d74c5` |
+| `qual/provenance/staged-sha256.txt` including namelists, streams and tables | `eafe648c1e988a315d0460929191dbc7fe27377ac891158f5ee026b84609c399` |
+| `convective-transport-c6.csv` | `29fc7762ea1d272123983e8b6ca240e43fb9bfd74375deaac6a5872c9fcc59e2` |
+
+Recheck the archived runs from the repository root on this Mac.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A/c6-dev"
+source "$data/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+out=$(mktemp -d "$data/recheck.XXXXXXXX")
+python "$tests/check_cu_reactive.py" "$data/qual" "$data/model/build/atmosphere_model" \
+    --json "$out/summary.json" --csv "$out/reactive.csv"
+cmp "$out/summary.json" "$data/qual/recheck.json"
+cmp "$out/reactive.csv" docs/plans/convective-transport-c6.csv
+```
+
+For a fresh qualification use a new directory, the prepared global
+case including `x1.40962.init.nc` and the TUV-x `data` directory.
+Each driver runs one MPI job at a time. Allow about 30 GiB of free space
+for a fresh run with uncompressed histories. The local paths below use
+the C4 global inputs and the PBL supercell installation.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A/c6-dev"
+source "$data/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+global="$HOME/Data/CheMPAS-A/c4-dev/global120"
+baseline="$HOME/Data/CheMPAS/lnox_pbl_20261128/baseline"
+work=$(mktemp -d "$data/replay.XXXXXXXX")
+"$tests/build_model.sh" "$work/model"
+"$tests/build_model.sh" "$work/double" --doubles
+model="$work/model/build/atmosphere_model"
+(cd "$work/model/build" && testing/chemistry_transport/unit/run_unit_tests.sh)
+python -m pytest -q -p no:cacheprovider "$tests"/test_*.py
+"$tests/run_cu_qualification.sh" "$global" "$work/qual" "$model" "$baseline/data"
+"$tests/check_cu_ntiedtke.sh" "$global" "$work/gate-ntiedtke" "$model" --gates-only
+"$tests/check_cu_gf.sh" "$global" "$work/gate-gf" "$model" --gates-only
+CHEMPAS_RI_SET=cu "$tests/check_realized_increment.sh" "$baseline" \
+    "$work/realized" "$work/double/build/atmosphere_model"
+```
+
+This numerical qualification leaves the [C3 modeling questions](#decisions-awaiting-the-users-confirmation)
+open. It includes no comparison with observations, threaded execution
+or Clang/Flang run. The branch under qualification is the Broomfield
+Digital fork. The NCAR branch and issue have a separate integration status.
 
 ## Verification and completion criteria
 

@@ -2,17 +2,17 @@
 
 [Plan](convective-transport.md) · branch `chempas-a-convect` · [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41) · companion: [pbl-transport-code.md](https://github.com/broomfield-digital/CheMPAS-A/blob/chempas-a-pbl-complete/docs/plans/pbl-transport-code.md)
 
-Updated 2026-12-16 for C5. Sections 6 and 7 cover the convective
-adapters, their supported PBL pairs, the clocks and the tests. The
-[C5 record](convective-transport.md#c5-record) gives the measured cadence,
-restart and MPI results. Reactive coupled qualification remains in C6.
+Updated 2026-12-16 for C6. Sections 6 and 7 cover the convective
+adapters, their supported PBL pairs, the clocks and the tests. See the
+[user guide](../convective-transport.md), [cadence, restart and MPI
+results](convective-transport.md#c5-record) and [reactive qualification](convective-transport.md#c6-record).
 
 ## 1 · Legend
 
 ```mermaid
 flowchart LR
     E["⚪ ON chempas-a<br/>landed with PR #43<br/>(PBL gas transport)"]:::existing
-    C["🟢 ON chempas-a-convect · #41<br/>C2 through C5 implemented · C6 planned"]:::cu
+    C["🟢 ON chempas-a-convect · #41<br/>C2 through C6 implemented"]:::cu
     X["🟥 REJECTED AT INIT<br/>while gas transport is on"]:::bad
     classDef existing fill:#f3f4f6,stroke:#6b7280,color:#111827
     classDef cu fill:#dcfce7,stroke:#15803d,stroke-width:2px,color:#052e16
@@ -282,16 +282,18 @@ layer, with `Du`, `Dd ≥ 0`. When a scheme exports detrainment, take `Eu` and
 
 ```fortran
 ! 🟢 C2 · mpas_atmphys_cu_gas.F :: cu_gas_apply (the module uses pbl_edmf_column from mpas_atmphys_pbl_edmf)
- subroutine cu_gas_apply(iCell,dt,m_d,q)
+ subroutine cu_gas_apply(iCell,dt,m_d,q,substeps)
  integer,intent(in):: iCell
  real(kind=RKIND),intent(in):: dt                       ! model time step [s]
  real(kind=RKIND),intent(in),dimension(:):: m_d         ! dry layer mass [kg m-2]
  real(kind=RKIND),intent(inout),dimension(:,:):: q      ! (nTransport,nVertLevels), after PBL transport
+ integer,optional,intent(out):: substeps
  logical:: ok
  integer:: nsub
 
  call pbl_edmf_column(dt,m_d,mu_cache(:,:,iCell),eu_cache(:,:,iCell),nd_cache(:,:,iCell),ed_cache(:,:,iCell), &
                       q,nsub,ok)
+ if(present(substeps)) substeps = nsub
  if(.not.ok) call physics_error_fatal('[transport] CU: convective mass-flux operator for MICM gases needs more '// &
                                       'than 1e4 substeps (non-finite or implausible plume mass flux), or a dry '// &
                                       'layer mass m_d is not positive')
@@ -299,9 +301,12 @@ layer, with `Du`, `Dd ≥ 0`. When a scheme exports detrainment, take `Eu` and
  end subroutine cu_gas_apply
 ```
 
-There is no activity guard inside: `tracer_transport_assemble_columns` calls
-`cu_gas_apply` only for a column with `cu_gas_active(iCell)`. A failure stops
-the model; the gases are never clipped or floored.
+`tracer_transport_assemble_columns` calls `cu_gas_apply` only for a column
+with `cu_gas_active(iCell)`. A failure stops the model. The gas operators
+never clip or floor concentrations. C6 returns the substep count from both
+adapters. The budget reduction includes the maximum count (`max_nsub`) and
+the largest absolute change in any layer (`max_dq`, kg/kg) for each gas
+and process. A diffusion-only column contributes one step.
 
 `pbl_edmf_column` takes any number of plumes, so the deep and shallow
 Grell-Freitas plumes can stay separate (`np = 2`) instead of being summed.
@@ -571,7 +576,7 @@ testing/chemistry_transport/
 ├── make_global_gas_init.py              🟢 C3: MICM gas profiles in a global init file
 ├── measure_cu_ntiedtke.py               🟢 C3: census and measurements of a capture
 ├── cu_cases.sh                          🟢 C3: shared helpers that stage and run the 120-km cases
-├── check_cu_ntiedtke.{sh,py}            🟢 C3: eight cases: off vs. the base run, cu, cu-zero, cu-ysu, four gates
+├── check_cu_ntiedtke.{sh,py}            🟢 C3 off, cu, cu-zero, cu-ysu and four gates, plus original Tiedtke in C6
 ├── test_check_cu_ntiedtke.py            🟢 C3: the checker's self-test in the test_*.py sweep
 ├── cu_qualification.sh                 🟢 shared case checks, including the baseline
 ├── cu_qualification_report.py          🟢 ledger, summaries and plume counts
@@ -579,7 +584,10 @@ testing/chemistry_transport/
 ├── check_cu_gf.sh                      🟢 C4 Grell-Freitas, MYNN EDMF and seven gates
 ├── check_cu_cadence.py                 🟢 C5 clocks, held operators, chemistry, restart, MPI and CSV
 ├── test_check_cu_cadence.py            🟢 C5 alarm, tendency, census and cell alignment tests
-└── run_cu_qualification.sh              🟢 C6 (planned)
+├── prepare_cu_reactive.py               🟢 C6 mechanisms, initial states, upper column and input hashes
+├── check_cu_reactive.py                 🟢 C6 chemistry, transport and history balances with per-gas CSV
+├── test_check_cu_reactive.py            🟢 C6 synthetic mass, mapping and input tests
+└── run_cu_qualification.sh              🟢 C6 eight coupled runs on eight ranks
 ```
 
 The thresholds stay those of the PBL plan, frozen in `check_budget.py`: the
