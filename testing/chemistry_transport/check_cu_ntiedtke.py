@@ -60,6 +60,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import re
 import sys
 import tempfile
@@ -344,7 +345,7 @@ def gf_populations(r, census, rows):
     return populations
 
 
-def check_budget_lines(r, text, process, steps, gf):
+def check_budget_lines(r, text, process, steps, gf, refreshes=None):
     """The per-step budget of one process and, for CU, the plume census (see the module docstring)."""
     argv = ["-", "--process", process, "--expect-gases", str(NGASES), "--expect-steps", str(steps),
             "--dt", repr(DT), "--max-rel", repr(MASS_RESID_PER_CALL), "--max-residual", repr(MASS_RESID_PER_CALL)]
@@ -365,8 +366,14 @@ def check_budget_lines(r, text, process, steps, gf):
     expected = [k * DT for k in range(steps)]
     r.check(len(times) == steps and np.allclose(times, expected, rtol=0.0, atol=ctb.TIME_TOL),
             f"{process} budget lines at t = 0 .. {expected[-1]:g} s every {DT:g} s")
-    stale = [row for row in rows if abs(row["t"] - row["refresh"]) > ctb.TIME_TOL]
-    r.check(rows and not stale, f"{process} operator refreshed at the step itself on every line (refresh = t; "
+    schedule = None if refreshes is None else dict(zip(expected, refreshes))
+
+    def wrong_stamp(row):
+        stamp = row["t"] if schedule is None else schedule.get(row["t"])
+        return stamp is None or not math.isclose(row["refresh"], stamp, rel_tol=0., abs_tol=ctb.TIME_TOL)
+
+    stale = [row for row in rows if wrong_stamp(row)]
+    r.check(rows and not stale, f"{process} operator refresh matches the schedule on every line ("
                                 f"{len(stale)} of {len(rows)} lines differ)")
     fewest = min((row["columns"] for row in rows), default=0)
     r.check(rows and fewest > 0, f"{process} active columns on every line (fewest {fewest})")
@@ -385,8 +392,8 @@ def check_budget_lines(r, text, process, steps, gf):
     budget = {"summary": summary, "gases": gases,
               "active_columns": [row["columns"] for row in rows if row["gas"] == min(acc, default=0)]}
     if process == "CU":
-        stale = [c for c in census if abs(c["t"] - c["refresh"]) > ctb.TIME_TOL]
-        r.check(census and not stale, f"CU census: every line's operator refreshed at the step itself "
+        stale = [c for c in census if wrong_stamp(c)]
+        r.check(census and not stale, f"CU census: every line's refresh matches the schedule "
                                       f"({len(stale)} of {len(census)} lines differ)")
         budget["census"] = census
         if gf:

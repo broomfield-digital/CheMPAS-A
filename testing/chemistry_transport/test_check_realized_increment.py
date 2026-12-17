@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Self-test for check_realized_increment.py's convective prediction and its report (plain asserts)."""
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -93,6 +95,51 @@ def test_cu_source_uses_its_own_rate():
     m_d = np.full(q.shape, 500.0)
     r = cri.requested(q, "off", "source", 3, k, m_d, 2.0)
     assert np.allclose(r, 2.0 * cri.S1 * 3 * (1.0 + 0.5 * np.cos(k)), rtol=1e-15, atol=0.0)
+
+
+def test_chemistry_cadence():
+    for stride, steps in ((1, 3), (3, 8), (7, 8)):
+        log = "".join(f" Begin timestep {i}\n" + (f" MICM final time (s): {stride * 3}\n" if i % stride == 0 else "")
+                      for i in range(1, steps + 1))
+        times = np.arange(steps + 1) * 3
+        cri.check_chemistry(log, stride, times)
+        with np.testing.assert_raises(SystemExit):
+            cri.check_chemistry(log, stride, times[:-1])
+        with np.testing.assert_raises(SystemExit):
+            cri.check_chemistry(log.replace("MICM final time", "missing", 1), stride, times)
+
+
+def test_fresh_cu_rejects_a_prechemistry_plume():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run, off = root / "cu", root / "off"
+        init = write_run(run, nz=11)
+        write_run(off, nz=11)
+        q = 1.e-9 * np.arange(1, 12)[None, :]
+        post = q * .7
+        with Dataset(off / "output.nc", "r+") as ds:
+            ds["qNO"][0], ds["qNO"][1] = q, post
+        args = [str(run), "--init", str(init), "--mode", "off", "--cu-mode", "plume", "--fresh-against", str(off)]
+        for state, expected in ((post, 0), (q, 1)):
+            increment = cri.requested(state, "off", "plume", 1, np.arange(1, 12), np.full_like(q, 100.), 3.)
+            with Dataset(run / "output.nc", "r+") as ds:
+                ds["qNO"][0], ds["qNO"][1] = q, post + increment
+            report = root / f"check-{expected}.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                status = cri.main([*args, "--json", str(report)])
+            assert status == expected
+            if expected:
+                assert any("stale" in failure for failure in json.loads(report.read_text())["failures"])
+
+
+def test_nonfinite_gas_cannot_pass_a_comparison():
+    with tempfile.TemporaryDirectory() as tmp:
+        run = Path(tmp) / "bad"
+        init = write_run(run)
+        with Dataset(run / "output.nc", "r+") as ds:
+            ds["qNO"][1, 0, 0] = np.nan
+        with np.testing.assert_raises(SystemExit):
+            cri.main([str(run), "--init", str(init), "--mode", "off"])
 
 
 def test_report_written_in_the_run_directory_by_default():

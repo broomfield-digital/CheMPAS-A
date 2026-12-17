@@ -3,7 +3,7 @@
 #   case_root  the case staged by prepare_global_120km.sh (partition file, gas inits, inert.yaml)
 #   run_root   directory for the cases; each case is run_root/CASE and must not exist
 #   model      atmosphere_model for cases that do not set model= (may be empty if every case does)
-# Every case runs on eight ranks from 2024-10-15_00:00:00 with config_dt = 720, the inert
+# By default cases run on eight ranks from 2024-10-15_00:00:00 with config_dt = 720, the inert
 # mechanism (titration A = 0, j = 0, TUV-x off), lightning off and radiation every 30 minutes.
 # History (history.nc) every hour: xtime, scalars, rainc, rainnc, theta and rho. The MICM gases
 # (qNO, qNO2, qO3) are added to scalars at run time, so a stream cannot name them; scalars also
@@ -24,6 +24,12 @@ stage() {
     #   mynn_edmf, mynn_edmf_dd       config_mynn_edmf / config_mynn_edmf_dd (integer)
     #   init           initial state (default gas_init.nc); a relative path is taken in case_root
     #   duration       config_run_duration and the restart interval (default 06:00:00)
+    #   chemistry_interval  config_chemistry_interval in seconds (default 0)
+    #   restart_interval    defaults to duration, or none to skip restart output
+    #   restart_from   restart file whose timestamp sets config_start_time
+    #   ranks          MPI tasks (1, 2, 4 or 8), partition defaults to the case's file for that size
+    #   partition      alternate partition file for the requested ranks
+    #   history        standard (default), cadence (also cell IDs) or native (tendencies every step)
     #   model          atmosphere_model (default $model)
     # The case directory is made only after the options are checked.
     if (( $# < 1 )) || [[ -z $1 ]]; then
@@ -49,7 +55,8 @@ for arg in sys.argv[4:]:
         sys.exit(f'stage: expected KEY=VALUE, each key once: {arg}')
     options[key] = value
 keys = {'suite', 'pbl_transport', 'cu_transport', 'budget', 'convection', 'conv_interval', 'pbl',
-        'sfclayer', 'init', 'duration', 'model'}
+        'sfclayer', 'init', 'duration', 'model', 'chemistry_interval', 'restart_interval', 'restart_from',
+        'ranks', 'partition', 'history'}
 integers = {'closure_deep': 'config_gfconv_closure_deep', 'closure_shallow': 'config_gfconv_closure_shallow',
             'mynn_edmf': 'config_mynn_edmf', 'mynn_edmf_dd': 'config_mynn_edmf_dd'}
 keys.update(integers)
@@ -60,8 +67,27 @@ for key in ('pbl_transport', 'cu_transport', 'budget'):
     if key in options and not re.fullmatch(r'\.?(true|false)\.?', options[key], flags=re.I):
         sys.exit(f'stage: {key} must be a logical, not {options[key]!r}')
 duration = options.get('duration', '06:00:00')
-if not re.fullmatch(r'(\d+_)?\d\d:\d\d:\d\d', duration):
-    sys.exit(f'stage: duration must be [D_]HH:MM:SS, not {duration!r}')
+restart_interval = options.get('restart_interval', duration)
+for key, value in [('duration', duration), ('restart_interval', restart_interval)]:
+    if key == 'restart_interval' and value == 'none':
+        continue
+    if not re.fullmatch(r'(\d+_)?\d\d:\d\d:\d\d', value):
+        sys.exit(f'stage: {key} must be [D_]HH:MM:SS, not {value!r}')
+restart = None
+start = '2024-10-15_00:00:00'
+if 'restart_from' in options:
+    restart = Path(options['restart_from']).resolve()
+    stamp = re.fullmatch(r'restart\.(\d{4}-\d\d-\d\d_\d\d\.\d\d\.\d\d)\.nc', restart.name)
+    if not stamp or not restart.is_file():
+        sys.exit(f'stage: invalid restart file: {restart}')
+    start = stamp[1].replace('.', ':')
+chemistry = int(options.get('chemistry_interval', '0'))
+if chemistry < 0:
+    sys.exit('stage: chemistry_interval must be nonnegative')
+history = options.get('history', 'standard')
+if history not in ('standard', 'cadence', 'native'):
+    sys.exit(f'stage: unknown history selection: {history}')
+output_interval = '00:12:00' if history == 'native' else '1:00:00'
 
 model = options.get('model', default_model)
 if not model:
@@ -94,8 +120,12 @@ if options.get('suite') == 'convection_permitting':
     ready = {p.name for p in tables if p.name in thompson and p.is_file() and p.stat().st_size}
     if ready != set(thompson):
         sys.exit(f'stage: incomplete Thompson tables, missing or empty: {sorted(set(thompson) - ready)}')
-partition = case_root / 'x1.40962.graph.info.part.8'
-if not partition.is_file():
+ranks = int(options.get('ranks', '8'))
+if ranks not in (1, 2, 4, 8):
+    sys.exit('stage: ranks must be 1, 2, 4 or 8')
+part_name = f'x1.40962.graph.info.part.{ranks}'
+partition = Path(options.get('partition', case_root / part_name)).resolve()
+if ranks > 1 and not partition.is_file():
     sys.exit(f'stage: no partition file: {partition}')
 try:
     mechanism = (case_root / 'inert.yaml').read_bytes()
@@ -127,7 +157,7 @@ groups = [
     ('nhyd_model', [
         ('config_time_integration_order', '2'),
         ('config_dt', '720.0'),
-        ('config_start_time', "'2024-10-15_00:00:00'"),
+        ('config_start_time', f"'{start}'"),
         ('config_run_duration', f"'{duration}'"),
         ('config_split_dynamics_transport', 'true'),
         ('config_number_of_sub_steps', '4'),
@@ -148,7 +178,7 @@ groups = [
     # Use the same single writer for the base and test models, keeping eight compute ranks.
     ('io', [('config_pio_num_iotasks', '1' if sys.platform == 'darwin' else '0'), ('config_pio_stride', '1')]),
     ('decomposition', [('config_block_decomp_file_prefix', "'x1.40962.graph.info.part.'")]),
-    ('restart', [('config_do_restart', 'false')]),
+    ('restart', [('config_do_restart', 'true' if restart else 'false')]),
     ('printout', [
         ('config_print_global_minmax_vel', 'true'),
         ('config_print_global_minmax_sca', 'true'),
@@ -156,7 +186,7 @@ groups = [
     ('IAU', [('config_IAU_option', "'off'")]),
     ('chemistry', [
         ('config_micm_file', "'inert.yaml'"),
-        ('config_chemistry_interval', '0.0'),
+        ('config_chemistry_interval', f'{chemistry}.0'),
         ('config_chem_substeps', '1'),
     ]),
     ('photolysis', [
@@ -186,13 +216,13 @@ run.mkdir()
                   type="input;output"
                   filename_template="restart.$Y-$M-$D_$h.$m.$s.nc"
                   input_interval="initial_only"
-                  output_interval="{duration}" />
+                  output_interval="{restart_interval}" />
 
 <stream name="output"
         type="output"
         filename_template="history.nc"
         filename_interval="none"
-        output_interval="1:00:00" >
+        output_interval="{output_interval}" >
 
 	<file name="stream_list.atmosphere.output"/>
 </stream>
@@ -226,13 +256,21 @@ run.mkdir()
 
 </streams>
 ''')
-(run / 'stream_list.atmosphere.output').write_text(
-    '\n'.join(['xtime', 'scalars', 'rainc', 'rainnc', 'theta', 'rho']) + '\n')
+fields = ['xtime', 'scalars', 'rainc', 'rainnc', 'theta', 'rho']
+if history == 'cadence':
+    fields.append('indexToCellID')
+elif history == 'native':
+    fields = ['xtime', 'rthcuten', 'rqvcuten', 'rainc', 'indexToCellID']
+(run / 'stream_list.atmosphere.output').write_text('\n'.join(fields) + '\n')
 
 (run / 'inert.yaml').write_bytes(mechanism)
 os.symlink(model, run / 'atmosphere_model')
 os.symlink(init, run / 'init.nc')
-os.symlink(partition, run / 'x1.40962.graph.info.part.8')
+if restart:
+    os.symlink(restart, run / restart.name)
+if ranks > 1:
+    os.symlink(partition, run / part_name)
+(run / 'ranks.txt').write_text(f'{ranks}\n')
 for path in tables:
     os.symlink(path.resolve(), run / path.name)
 (run / 'stage.txt').write_text(''.join(f'{arg}\n' for arg in sys.argv[4:]) +
@@ -241,10 +279,11 @@ PY
 }
 
 run_model() {
-    # run_model CASE: runs run_root/CASE on eight ranks and returns the model's exit status;
+    # run_model CASE: runs run_root/CASE on the staged ranks and returns the model's exit status;
     # run-time.txt records the wall-clock time. The caller's shell options are left as they are.
-    local case_dir=$run_root/$1 rc=0 timing=-v
+    local case_dir=$run_root/$1 rc=0 timing=-v ranks
+    read -r ranks < "$case_dir/ranks.txt" || return 2
     if [[ $OSTYPE == darwin* ]]; then timing=-p; fi
-    (cd "$case_dir" && /usr/bin/time "$timing" -o run-time.txt mpiexec -n 8 ./atmosphere_model > run.out 2>&1) || rc=$?
+    (cd "$case_dir" && /usr/bin/time "$timing" -o run-time.txt mpiexec -n "$ranks" ./atmosphere_model > run.out 2>&1) || rc=$?
     return $rc
 }

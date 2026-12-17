@@ -23,8 +23,8 @@
 #    monotonic path (it warns that positive-definite advection is
 #    unimplemented), so the posdef cases repeat the monotonic path.
 # 4. The convective leg (CHEMPAS_TEST_CU_GAS), at rest: a CU source and a CU
-#    plume with the PBL double off in the mono, ordinary and mono_chem3 modes,
-#    and PBL diffusion with the CU plume together, where the realized
+#    plume with the PBL double off in mono, ordinary, mono_chem3 and mono_chem7,
+#    a fresh plume after photolysis and PBL diffusion with the CU plume, where the realized
 #    increment must be CU(PBL(q)) and not PBL(CU(q)).
 # CHEMPAS_RI_SET selects the PBL cases (1-3), the CU cases (4) or all (default).
 # RUN_ROOT must not exist. DOUBLE_MODEL reuses an executable built by an
@@ -156,12 +156,13 @@ run_case() {
     # run_case REGIME ADVECTION MODE CU_MODE [EXTRA CHECK ARGS...]
     local regime=$1 adv=$2 mode=$3 cu_mode=$4 case_dir=$run_root/$1-$2-$3
     [[ $cu_mode != off ]] && case_dir=$case_dir-cu_$cu_mode
-    local column_only=("${@:5}")
-    [[ $regime == moving ]] && column_only=(--column-only)
+    local check_args=("${@:5}")
+    [[ $regime == moving ]] && check_args=(--column-only)
     stage "$case_dir" "$adv" "$regime"
     set +e
-    (cd "$case_dir" && CHEMPAS_TEST_PBL_GAS=$mode CHEMPAS_TEST_CU_GAS=$cu_mode \
-        mpiexec -x CHEMPAS_TEST_PBL_GAS -x CHEMPAS_TEST_CU_GAS -n 8 ./atmosphere_model > run.out 2>&1)
+    # Set each rank's modes explicitly with both MPICH and Open MPI.
+    (cd "$case_dir" && mpiexec -n 8 env CHEMPAS_TEST_PBL_GAS="$mode" CHEMPAS_TEST_CU_GAS="$cu_mode" \
+        ./atmosphere_model > run.out 2>&1)
     local run_status=$?
     set -e
     if (( run_status != 0 )); then
@@ -173,9 +174,14 @@ run_case() {
         { [[ $mode == off ]] || { echo "FAIL $regime-$adv-$mode: test double did not report mode $mode"; status=1; return; }; }
     grep -q "CU gas test double: mode = $cu_mode" "$case_dir/log.atmosphere.0000.out" || \
         { [[ $cu_mode == off ]] || { echo "FAIL $(basename "$case_dir"): CU test double did not report mode $cu_mode"; status=1; return; }; }
-    [[ $regime == fresh && $mode == off ]] && return
+    if [[ $regime == fresh && $mode == off && $cu_mode == off ]]; then return 0; fi
+    if [[ $cu_mode != off ]]; then
+        local stride=1
+        [[ $adv == mono_chem* ]] && stride=${adv#mono_chem}
+        check_args+=(--chemistry-every "$stride")
+    fi
     python "$here/check_realized_increment.py" "$case_dir" --mode "$mode" --cu-mode "$cu_mode" \
-        --init "$run_root/resting_init.nc" "${column_only[@]}" || status=1
+        --init "$run_root/resting_init.nc" "${check_args[@]}" || status=1
 }
 
 echo "== realized increments ($ri_set)"
@@ -194,12 +200,14 @@ if [[ $ri_set != cu ]]; then
     done
 fi
 if [[ $ri_set != pbl ]]; then
-    for adv in mono ordinary mono_chem3; do
+    for adv in mono ordinary mono_chem3 mono_chem7; do
         for cu_mode in source plume; do
             run_case rest "$adv" off "$cu_mode"
         done
     done
     run_case rest mono diffusion plume
+    if [[ $ri_set == cu ]]; then run_case fresh mono off off; fi
+    run_case fresh mono off plume --fresh-against "$run_root/fresh-mono-off"
 fi
 if (( status == 0 )); then
     echo "PASS: realized increments match requested increments in every advection mode ($ri_set)"

@@ -5,7 +5,7 @@
 #
 # Usage: prepare_global_120km.sh CASE_ROOT INIT_MODEL
 #
-# 1. Copies x1.40962.static.nc, x1.40962.graph.info.part.8 and the ungribbed
+# 1. Copies x1.40962.static.nc, the 2-, 4- and 8-rank partitions and the ungribbed
 #    GFS:2024-10-15_00 from ~/Data/MPAS-GOCART2G/inputs into CASE_ROOT.
 # 2. Runs INIT_MODEL (init_atmosphere_model, double precision) on eight ranks
 #    in CASE_ROOT: config_init_case = 7, 55 levels, config_ztop = 30000 and
@@ -52,12 +52,12 @@ git -C "$repo" status --short > "$prov/source-status"
 
 echo "== stage the inputs"
 static=$inputs/mesh/x1.40962/x1.40962.static.nc
-partition=$inputs/mesh/x1.40962/x1.40962.graph.info.part.8
+partitions=("$inputs"/mesh/x1.40962/x1.40962.graph.info.part.{2,4,8})
 gfs=$inputs/gfs/2024101500/ungrib/GFS:2024-10-15_00
-cp --preserve=timestamps "$static" "$partition" "$gfs" "$case_root/"
-(cd "$case_root" && sha256sum x1.40962.static.nc x1.40962.graph.info.part.8 GFS:2024-10-15_00) \
+cp --preserve=timestamps "$static" "${partitions[@]}" "$gfs" "$case_root/"
+(cd "$case_root" && sha256sum x1.40962.static.nc x1.40962.graph.info.part.{2,4,8} GFS:2024-10-15_00) \
     > "$prov/inputs-sha256.txt"
-sha256sum "$static" "$partition" "$gfs" > "$prov/inputs-origin-sha256.txt"
+sha256sum "$static" "${partitions[@]}" "$gfs" > "$prov/inputs-origin-sha256.txt"
 cmp <(cut -d' ' -f1 "$prov/inputs-sha256.txt") <(cut -d' ' -f1 "$prov/inputs-origin-sha256.txt")
 sha256sum "$init_model" > "$prov/init-model-sha256.txt"
 

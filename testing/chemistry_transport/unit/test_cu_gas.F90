@@ -322,10 +322,28 @@ program test_cu_gas
    call check(cu_gas_refresh_time() == -1.0_RKIND, 'never refreshed: refresh time is -1')
    call cu_gas_cache_refreshed(600.0_RKIND, 1800.0_RKIND)
    call check(.not. cu_gas_cache_complete(), 'a refresh clears the marks: the cache is not complete after it')
-   call cu_gas_begin_step(600.0_RKIND)
-   call cu_gas_begin_step(600.0_RKIND)
-   call cu_gas_begin_step(600.0_RKIND)
+   ! Change the gas at the bottom on each step, as a source or a chemistry solve could.
+   ! Compare to three separate model steps with the same plumes and the current gas.
+   qta = qt0
+   do n = 1, 3
+      call cu_gas_begin_step(600.0_RKIND)
+      qta(1,1) = qta(1,1) + n*1.e-8_RKIND
+      qtb = qta
+      call pbl_edmf_column(600.0_RKIND, m_thin, Mu, Eu, Nd, Ed, qtb, nsub, ok)
+      call cu_gas_apply(1, 600.0_RKIND, m_thin, qta)
+      call check(ok .and. all(transfer(qta, [0_I8KIND]) == transfer(qtb, [0_I8KIND])), &
+                 'held operator uses the model step and current gas')
+   end do
    call check(cu_gas_refresh_time() == 600.0_RKIND, 'refreshed at 600 s: three 600-s steps of a 1800-s interval run')
+   do n = 1, nc
+      call cu_gas_cache_store_column(n, 0.0_RKIND*Mu, 0.0_RKIND*Du, 0.0_RKIND*Nd, 0.0_RKIND*Dd, ok)
+   end do
+   call cu_gas_cache_refreshed(2400.0_RKIND, 1800.0_RKIND)
+   call cu_gas_begin_step(600.0_RKIND)
+   qta = qt0
+   call cu_gas_apply(1, 600.0_RKIND, m_thin, qta)
+   call check(.not. cu_gas_active(1) .and. all(transfer(qta,[0_I8KIND]) == transfer(qt0,[0_I8KIND])), &
+              'a zero refresh clears the previous active plume and its tendency')
    call check(transport_operator_valid(0, 3.0_RKIND, 3.0_RKIND), 'default interval: valid in the refresh step')
    call check(.not. transport_operator_valid(1, 3.0_RKIND, 3.0_RKIND), 'default interval: stale one step later')
    call check(transport_operator_valid(2, 3.0_RKIND, 9.0_RKIND), '9 s interval: valid two steps after refresh')

@@ -35,12 +35,14 @@ M. With --column-only (a moving state, where density changes during the step)
 only this budget is checked. It fixes the dry-mass weight of the tendency to
 rho_zz at the start of the step, whatever the advection mode.
 
-With --fresh-against OFF_RUN (diffusion mode; photolysis active, state at
-rest) only the first step is checked: the transport must act on the
-post-chemistry state, so q(t1) = D(q_off(t1)), where q_off is the matching run
-with transport off. A stale implementation that diffused the pre-chemistry
-state would give q_off(t1) + D(q(t0)) - q(t0); its error is reported and must
-exceed the tolerance, so the check discriminates.
+With --fresh-against OFF_RUN the first step at rest must give
+q(t1) = D(q_off(t1)), where D is PBL diffusion or CU plume transport
+and q_off is the matching photolysis run with transport off. Applying
+D to the pre-chemistry state would give q_off(t1) + D(q(t0)) - q(t0).
+That error must exceed tolerance for the check to discriminate.
+
+With --chemistry-every N the CU cases must log the expected accumulated
+solve time on every Nth step, with a history record for every model step.
 
 The JSON report goes to --json OUT, by default RUN_DIR/realized_increment.json.
 An existing report is never overwritten: the checker then exits with status 2
@@ -180,28 +182,50 @@ def requested(q, pbl_mode, cu_mode, n, k, m_d, dt):
     return cu_apply(pbl_apply(q, pbl_mode, n, k, m_d, dt), cu_mode, n, k, m_d, dt) - q
 
 
+def check_chemistry(log, stride, times):
+    """The resting CU cases solve on the final step of each accumulation interval."""
+    steps = 3 if stride == 1 else 8
+    if len(times) != steps + 1 or not np.all(np.diff(times) == 3):
+        raise SystemExit(f"expected {steps} complete 3-s steps in history")
+    blocks = re.split(r"^\s*Begin timestep \S+", log, flags=re.M)[1:]
+    solves = [[float(x) for x in re.findall(r"MICM final time \(s\):\s*(\S+)", b)] for b in blocks]
+    expected = [[stride * 3] if i % stride == 0 else [] for i in range(1, steps + 1)]
+    if solves != expected:
+        raise SystemExit(f"wrong chemistry steps or timesteps: {solves}, expected {expected}")
+
+
 def check_fresh(args):
-    if args.mode != "diffusion":
-        raise SystemExit("--fresh-against needs --mode diffusion")
+    if (args.mode, args.cu_mode) not in (("diffusion", "off"), ("off", "plume")):
+        raise SystemExit("--fresh-against needs PBL diffusion or a CU plume")
     order = transport_order(args.run_dir / "log.atmosphere.0000.out")
     with Dataset(args.run_dir / "output.nc") as ds, Dataset(args.fresh_against / "output.nc") as off:
-        times = np.array([seconds(x) for x in ds["xtime"][:2]])
+        times = np.array([seconds(x) for x in ds["xtime"][:]])
+        if args.chemistry_every:
+            check_chemistry((args.run_dir / "log.atmosphere.0000.out").read_text(), args.chemistry_every, times)
+        if not np.array_equal(times, [seconds(x) for x in off["xtime"][:]]):
+            raise SystemExit("photolysis control and transport times differ")
         dt = times[1] - times[0]
         m_d = ds["zz"][:] * ds["rho_zz"][0] * np.diff(ds["zgrid"][:], axis=1)
-        report = {"mode": "fresh", "against": str(args.fresh_against), "dt": dt, "species": {}}
+        report = {"mode": "fresh", "cu_mode": args.cu_mode, "against": str(args.fresh_against),
+                  "dt": dt, "species": {}}
         failures = []
-        for name in order:
+        for n, name in enumerate(order, start=1):
             q0, q1 = ds[name][0], ds[name][1]
+            if not np.array_equal(q0, off[name][0]):
+                raise SystemExit(f"{name}: photolysis control has different initial conditions")
             post = off[name][1]                        # chemistry applied, no transport
             chem = float(np.max(np.abs(post - off[name][0])))
-            fresh = diffuse(post, m_d, dt) - post
-            stale = diffuse(q0, m_d, dt) - q0
+            k = np.arange(1, q0.shape[1] + 1)
+            fresh = requested(post, args.mode, args.cu_mode, n, k, m_d, dt)
+            stale = requested(q0, args.mode, args.cu_mode, n, k, m_d, dt)
             tol = PARALLEL_ATOL + PARALLEL_RTOL * np.abs(fresh)
             error = float(np.max(np.abs((q1 - post) - fresh) - tol))
             stale_error = float(np.max(np.abs((q1 - post) - stale) - tol))
             report["species"][name] = {"chemistry_change": chem, "excess_fresh": error, "excess_if_stale": stale_error}
-            if error > 0.0:
-                failures.append(f"{name}: post-chemistry diffusion misses by {error:.3e} over tolerance")
+            if not np.all(np.isfinite([error, stale_error, chem])):
+                failures.append(f"{name}: nonfinite photolysis or transport result")
+            elif error > 0.0:
+                failures.append(f"{name}: post-chemistry transport misses by {error:.3e} over tolerance")
             if chem > 0.0 and stale_error <= 0.0:
                 failures.append(f"{name}: a stale (pre-chemistry) tendency would also pass; check not discriminating")
         if max(e["chemistry_change"] for e in report["species"].values()) <= 1e-14:
@@ -210,7 +234,8 @@ def check_fresh(args):
     report["failures"] = failures
     write_report(args.json, report)
     worst = max(e["excess_fresh"] for e in report["species"].values())
-    stale = min(e["excess_if_stale"] for e in report["species"].values() if e["chemistry_change"] > 0)
+    stale = min((e["excess_if_stale"] for e in report["species"].values() if e["chemistry_change"] > 0),
+                default=0.)
     print(f"{report['result']} {args.run_dir.name}: first step uses the post-chemistry state "
           f"(excess over tolerance {worst:.2e}; a stale tendency would exceed it by {stale:.2e})")
     for line in failures:
@@ -230,6 +255,8 @@ def main(argv=None):
     ap.add_argument("--mode", choices=("source", "diffusion", "off"), required=True)
     ap.add_argument("--cu-mode", choices=("source", "plume", "off"), default="off")
     ap.add_argument("--init", type=Path, required=True)
+    ap.add_argument("--chemistry-every", type=int, choices=(1, 3, 7),
+                    help="require the expected MICM solve times and complete CU history")
     ap.add_argument("--column-only", action="store_true",
                     help="check only the column tracer-mass budget (state not at rest)")
     ap.add_argument("--fresh-against", type=Path,
@@ -257,6 +284,10 @@ def main(argv=None):
         w_max = float(np.max(np.abs(ds["w"][:])))
         u_max = float(np.max(np.abs(ds["u"][:])))
 
+    if args.chemistry_every:
+        check_chemistry((args.run_dir / "log.atmosphere.0000.out").read_text(), args.chemistry_every, times)
+    if not all(np.all(np.isfinite(a)) for a in (zz, dz, rho_zz, rdzw, w_max, u_max, *q.values())):
+        raise SystemExit("nonfinite data in the realized-increment check")
     nz = zz.shape[1]
     k = np.arange(1, nz + 1)
     failures = []
