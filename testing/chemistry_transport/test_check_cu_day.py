@@ -9,6 +9,7 @@ import numpy as np
 
 import check_cu_day as day
 from check_cu_day import cu, reactive
+import diagnose_cu_clip as clip
 
 
 def test_above_ground():
@@ -84,9 +85,11 @@ def test_day_settings():
     config_tuvx_config_file = ''
     """
     assert day.HOURS == (6, 12, 18, 24)
-    assert not day.day_settings(text, "lnox")
-    assert day.day_settings(text + "CONFIG_DT = 1200", "lnox") == ["config_dt"]
-    assert "config_tuvx_update_interval" in day.day_settings(text, "chapman")
+    assert not day.day_settings(text, "lnox", day.DAY_DT["nt"])
+    assert day.day_settings(text, "lnox", day.DAY_DT["gf"]) == ["config_dt"]
+    assert not day.day_settings(text.replace("720.0", "360.0"), "lnox", day.DAY_DT["gf"])
+    assert day.day_settings(text + "CONFIG_DT = 1200", "lnox", 720) == ["config_dt"]
+    assert "config_tuvx_update_interval" in day.day_settings(text, "chapman", 360)
 
 
 def test_sparse_budget_csv():
@@ -106,6 +109,28 @@ def test_sparse_budget_csv():
         assert None not in off and off["CU_max_dq"] == ""
         assert float(on["sampled_resolved_max_rel"]) == gas["resolved_max_rel"]
         assert int(on["CU_max_nsub"]) == 1 and float(on["CU_max_dq"]) == .1
+
+
+def test_clip_balance():
+    # Each chemistry solve consumes one mole each of NO and O3. Resolved
+    # advection adds 0.3 mol NO on step one and 0.1 mol NO2 on step two.
+    state = {"qNO": [2., 1.3, 1.3], "qNO2": [1., 2., 2.1], "qO3": [5., 4., 4.]}
+    final, rows = {}, {}
+    for g, values in state.items():
+        x, y, final[g] = [v * reactive.MOLAR_MASS[g] for v in values]
+        rows["PBL", g] = [dict(before=a, after=a) for a in [x, y]]
+        rows["CU", g] = [dict(increment=0.) for _ in range(2)]
+    text = "C8 clip  2 10 1 45 2 -1.e-16 .0046 1.2 .2\nC8 clip  1 11 1 44 3 -2.e-16 .009 1.1 .1"
+    parsed = clip.read_clips(text, {10: "qNO2", 11: "qNO"}, 2)
+    assert [p["gas"] for p in parsed] == ["qNO", "qNO2"]
+    assert max(clip.account(rows, parsed, final, 2).values()) < 1.e-15
+    assert min(clip.account(rows, parsed[:1], final, 2).values()) > .01
+    for bad in (text.replace("-1.e-16", "1.e-16"), text.replace(".009", "NaN")):
+        try:
+            clip.read_clips(bad, {10: "qNO2", 11: "qNO"}, 2)
+        except ValueError:
+            continue
+        raise AssertionError("invalid pre-clamp data accepted")
 
 
 if __name__ == "__main__":

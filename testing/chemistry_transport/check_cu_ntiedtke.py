@@ -345,10 +345,10 @@ def gf_populations(r, census, rows):
     return populations
 
 
-def check_budget_lines(r, text, process, steps, gf, refreshes=None, ngases=NGASES):
+def check_budget_lines(r, text, process, steps, gf, refreshes=None, ngases=NGASES, dt=DT):
     """The per-step budget of one process and, for CU, the plume census (see the module docstring)."""
     argv = ["-", "--process", process, "--expect-gases", str(ngases), "--expect-steps", str(steps),
-            "--dt", repr(DT), "--max-rel", repr(MASS_RESID_PER_CALL), "--max-residual", repr(MASS_RESID_PER_CALL)]
+            "--dt", repr(dt), "--max-rel", repr(MASS_RESID_PER_CALL), "--max-residual", repr(MASS_RESID_PER_CALL)]
     if process == "CU":
         argv += ["--max-closed", "0"]
         if not gf:
@@ -358,14 +358,14 @@ def check_budget_lines(r, text, process, steps, gf, refreshes=None, ngases=NGASE
     rows = [row for row in all_rows if row["process"] == process]
     failures, summary = ctb.check(all_rows, ctb.build_parser().parse_args(argv), census)
     r.check(not failures, f"{process} budget (check_transport_budget.py): {summary['lines']} lines over "
-                          f"{summary['steps']} steps, each of the {ngases} gases once per step, dt = {DT:g} s, "
+                          f"{summary['steps']} steps, each of the {ngases} gases once per step, dt = {dt:g} s, "
                           f"|rel| and column residual <= {MASS_RESID_PER_CALL:g} on each line"
                           + (", no closure" if process == "CU" else "")
                           + f" ({'; '.join(failures[:3]) if failures else 'no failure'})")
     times = sorted({row["t"] for row in rows})
-    expected = [k * DT for k in range(steps)]
+    expected = [k * dt for k in range(steps)]
     r.check(len(times) == steps and np.allclose(times, expected, rtol=0.0, atol=ctb.TIME_TOL),
-            f"{process} budget lines at t = 0 .. {expected[-1]:g} s every {DT:g} s")
+            f"{process} budget lines at t = 0 .. {expected[-1]:g} s every {dt:g} s")
     schedule = None if refreshes is None else dict(zip(expected, refreshes))
 
     def wrong_stamp(row):
@@ -401,7 +401,7 @@ def check_budget_lines(r, text, process, steps, gf, refreshes=None, ngases=NGASE
     r.metrics.setdefault("budgets", {})[process] = budget
 
 
-def check_run_log(r, d, text, args, steps, ngases):
+def check_run_log(r, d, text, args, steps, ngases, dt=DT):
     """Common checks for completed runs with convection called at every step."""
     errors = sorted(p.name for p in d.glob("log.atmosphere.*.err"))
     r.check(args.exit_status == 0, f"exit status {args.exit_status}")
@@ -412,7 +412,7 @@ def check_run_log(r, d, text, args, steps, ngases):
             f"the run finished ('{FINISHED}' {'found' if FINISHED in text else 'missing'}; "
             f"error messages {nerr}, critical error messages {ncrit})")
     check_intent(r, d, text, args)
-    expected = [model_time(k * DT) for k in range(steps)]
+    expected = [model_time(k * dt) for k in range(steps)]
     found = STEP.findall(text)
     r.check(found == expected, f"{len(found)} time steps, {found[0] if found else '-'} .. {found[-1] if found else '-'} "
                                f"(expected {steps}, {expected[0]} .. {expected[-1]})")
@@ -423,7 +423,7 @@ def check_run_log(r, d, text, args, steps, ngases):
         r.check(any(line.strip() == MYNN_OPERATOR for line in text.splitlines()), "MYNN updraft EDMF operator")
         if "PBL" in args.budget:
             mynn = [dict(t=float(t), updraft=int(a), reversed=int(b)) for t, a, b in MYNN_CENSUS.findall(text)]
-            r.check(len(mynn) == steps and all(abs(row["t"] - k*DT) <= ctb.TIME_TOL and row["updraft"] > 0
+            r.check(len(mynn) == steps and all(abs(row["t"] - k*dt) <= ctb.TIME_TOL and row["updraft"] > 0
                                                and row["updraft"] + row["reversed"] <= 40962
                                                for k, row in enumerate(mynn)),
                     "MYNN census on every step with positive updrafts and consistent counts")

@@ -17,9 +17,8 @@ import check_cu_reactive as reactive
 from check_cu_reactive import cu, cadence
 from qualification_record import sha256
 
-STEPS = 120
-STRIDE = 30
-HOURS = tuple(step * int(cu.DT) // 3600 for step in range(STRIDE, STEPS + 1, STRIDE))
+DAY_DT = {"nt": 720, "gf": 360}
+HOURS = (6, 12, 18, 24)
 BANDS = [f"d_{k}_{k+1}km" for k in range(15)] + ["d_ge15km"]
 
 
@@ -77,14 +76,14 @@ def redistribution(case, hour, species, on, off):
                 centroid_off_m=off[-1] / total_off, **dict(zip(BANDS, change)))
 
 
-def day_settings(text, kind):
+def day_settings(text, kind, dt):
     """Check the experiments' generated single-assignment namelists, including solar forcing."""
     settings = {}
     for line in text.splitlines():
         if "=" in line:
             key, value = map(str.strip, line.split("=", 1))
             settings.setdefault(key.lower(), []).append(value)
-    expected = dict(config_run_duration="'1_00:00:00'", config_dt="720.0", config_conv_interval="'none'",
+    expected = dict(config_run_duration="'1_00:00:00'", config_dt=f"{dt}.0", config_conv_interval="'none'",
                     config_chemistry_use_grid_coords="true", config_lnox_source_rate="0.0",
                     config_chemistry_interval="0.0", config_chem_substeps="1",
                     config_micm_file=f"'{reactive.MECHANISMS[kind]}'", config_micm_transport_budget=".true.")
@@ -102,8 +101,10 @@ def check_case(directory, scheme, kind, enabled, inputs, model, hashes):
     if json.loads((directory / "input-hashes.json").read_text()) != hashes:
         raise ValueError(f"changed model or inputs for {directory}")
     subprocess.run(["sha256sum", "--quiet", "--check", "staged-sha256.txt"], cwd=directory, check=True)
-    r = reactive.check_case(directory, model, scheme, kind, enabled, inputs=inputs, steps=STEPS, stride=STRIDE)
-    wrong = day_settings((directory / "namelist.atmosphere").read_text(), kind)
+    dt = DAY_DT[scheme]
+    r = reactive.check_case(directory, model, scheme, kind, enabled, inputs=inputs,
+                            steps=86400 // dt, stride=21600 // dt, dt=dt)
+    wrong = day_settings((directory / "namelist.atmosphere").read_text(), kind, dt)
     r.check(not wrong, f"one day, grid coordinates and reaction settings (mismatches {wrong})")
     r.metrics["sha256"] = {name: sha256(directory / name) for name in
                            ("staged-sha256.txt", "history.nc", "log.atmosphere.0000.out")}

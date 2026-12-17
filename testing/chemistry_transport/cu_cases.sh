@@ -24,6 +24,7 @@ stage() {
     #   mynn_edmf, mynn_edmf_dd       config_mynn_edmf / config_mynn_edmf_dd (integer)
     #   init           initial state (default gas_init.nc); a relative path is taken in case_root
     #   duration       config_run_duration and the restart interval (default 06:00:00)
+    #   dt             config_dt in whole seconds (default 720)
     #   chemistry      inert (default), lnox or chapman (inputs from run_cu_qualification.sh)
     #   chemistry_interval  config_chemistry_interval in seconds (default 0)
     #   restart_interval    defaults to duration, or none to skip restart output
@@ -58,7 +59,7 @@ for arg in sys.argv[4:]:
     options[key] = value
 keys = {'suite', 'pbl_transport', 'cu_transport', 'budget', 'convection', 'conv_interval', 'pbl',
         'sfclayer', 'init', 'duration', 'model', 'chemistry_interval', 'restart_interval', 'restart_from',
-        'ranks', 'partition', 'history', 'chemistry'}
+        'ranks', 'partition', 'history', 'chemistry', 'dt'}
 integers = {'closure_deep': 'config_gfconv_closure_deep', 'closure_shallow': 'config_gfconv_closure_shallow',
             'mynn_edmf': 'config_mynn_edmf', 'mynn_edmf_dd': 'config_mynn_edmf_dd'}
 keys.update(integers)
@@ -89,7 +90,12 @@ if chemistry < 0:
 history = options.get('history', 'standard')
 if history not in ('standard', 'cadence', 'native', 'reactive', 'day'):
     sys.exit(f'stage: unknown history selection: {history}')
-output_interval = '00:12:00' if history in ('native', 'reactive') else '1:00:00'
+dt = int(options.get('dt', '720'))
+if dt <= 0:
+    sys.exit('stage: dt must be positive')
+output_interval = '1:00:00'
+if history in ('native', 'reactive'):
+    output_interval = f'{dt // 3600:02d}:{dt // 60 % 60:02d}:{dt % 60:02d}'
 if history == 'day':
     output_interval = '06:00:00'
 mechanisms = {'inert': 'inert.yaml', 'lnox': 'lnox_o3.yaml', 'chapman': 'chapman_nox.yaml'}
@@ -181,7 +187,7 @@ for key, name in integers.items():
 groups = [
     ('nhyd_model', [
         ('config_time_integration_order', '2'),
-        ('config_dt', '720.0'),
+        ('config_dt', f'{dt}.0'),
         ('config_start_time', f"'{start}'"),
         ('config_run_duration', f"'{duration}'"),
         ('config_split_dynamics_transport', 'true'),

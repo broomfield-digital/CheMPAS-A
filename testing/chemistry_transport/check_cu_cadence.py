@@ -151,7 +151,7 @@ def check_native(r, ds, stamps):
         r.metrics[name] = changes
 
 
-def check_held(r, text, stamps, ranks, polar, gf=False):
+def check_held(r, text, stamps, ranks, polar, gf=False, dt=DT):
     census = budget.parse_census(text)
     rows = [row for row in budget.parse(text) if row["process"] == "CU"]
     active = {}
@@ -164,7 +164,7 @@ def check_held(r, text, stamps, ranks, polar, gf=False):
         counts = active.get(c["t"], set())
         state = ({k: v for k, v in c.items() if k != "t"}, counts)
         populations.add((c["deep"], c["shallow"], c["midlevel"]))
-        if (i >= len(stamps) or c["t"] != i * DT or c["refresh"] != stamps[i]
+        if (i >= len(stamps) or c["t"] != i * dt or c["refresh"] != stamps[i]
                 or c["columns"] != NCELLS or len(counts) != 1 or not 0 < min(counts) < NCELLS
                 or (not gf and counts != {c["deep"] + c["shallow"] + c["midlevel"]})
                 or not 0 <= c.get("inactive_ranks", -1) < ranks

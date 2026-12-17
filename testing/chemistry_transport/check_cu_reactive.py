@@ -89,11 +89,11 @@ def check_operators(r, kind, history, rows, stride=1):
             "chemistry changes domain NO by more than 0.1% on at least one step")
 
 
-def checked_rows(r, text, kind, mapping, steps=STEPS):
+def checked_rows(r, text, kind, mapping, steps=STEPS, dt=cu.DT):
     """Guard the identity, coverage and order of every mass used for chemistry accounting."""
     parsed = budget.parse(text)
     gases = GASES[kind]
-    expected_times = [i * cu.DT for i in range(steps)]
+    expected_times = [i * dt for i in range(steps)]
     if not r.check(len(parsed) == text.count("[transport] budget ") == 2 * steps * len(gases),
                    "all expected budget records parsed"):
         return {}
@@ -129,7 +129,7 @@ def invalid_fields(ds):
     return bad
 
 
-def check_history(r, directory, kind, gf, steps=STEPS, stride=1):
+def check_history(r, directory, kind, gf, steps=STEPS, stride=1, dt=cu.DT):
     path = directory / "history.nc"
     fields = {"xtime", "indexToCellID", "areaCell", "zgrid", "zz", "rho_zz", "theta", "rho",
               "qv", "qc", "qr", "qi", "qs", "qg", "rainc", "rainnc", *GASES[kind]}
@@ -139,7 +139,7 @@ def check_history(r, directory, kind, gf, steps=STEPS, stride=1):
         missing = sorted(fields - set(ds.variables))
         if not r.check(not missing, f"history contains all required fields (missing {missing})"):
             return {}
-        times = [cu.model_time(i * cu.DT) for i in range(0, steps + 1, stride)]
+        times = [cu.model_time(i * dt) for i in range(0, steps + 1, stride)]
         message = ("history includes every step from initialization through one hour" if steps == STEPS and stride == 1
                    else f"history every {stride} steps through step {steps}")
         if not r.check(steps % stride == 0 and cu.xtimes(ds) == times, message):
@@ -175,7 +175,7 @@ def check_history(r, directory, kind, gf, steps=STEPS, stride=1):
     return history
 
 
-def check_case(directory, model, scheme, kind, enabled, *, inputs=None, steps=STEPS, stride=1):
+def check_case(directory, model, scheme, kind, enabled, *, inputs=None, steps=STEPS, stride=1, dt=cu.DT):
     r = cu.Report(directory.name, "reactive")
     text = cu.rank0_log(directory)
     if inputs is None:
@@ -183,10 +183,10 @@ def check_case(directory, model, scheme, kind, enabled, *, inputs=None, steps=ST
     _, convection, pbl, surface = cadence.SCHEMES[scheme]
     flag = "T" if enabled else "F"
     gases = GASES[kind]
-    args = SimpleNamespace(model=model, convection=convection, pbl=pbl, sfclayer=surface, dt_cu=cu.DT,
+    args = SimpleNamespace(model=model, convection=convection, pbl=pbl, sfclayer=surface, dt_cu=dt,
                            pbl_transport=flag, cu_transport=flag, budget=PROCESSES if enabled else (),
                            exit_status=int((directory / "exit-status").read_text()))
-    cu.check_run_log(r, directory, text, args, steps, len(gases))
+    cu.check_run_log(r, directory, text, args, steps, len(gases), dt)
     r.check(cu.counted(r"Output Log File for task\s+0 of\s+(\d+)", text) == 8, "eight MPI ranks")
     expected_init = "chapman.nc" if kind == "chapman" else "gas_init.nc"
     links = {"init.nc": expected_init, PARTITION: PARTITION}
@@ -199,8 +199,8 @@ def check_case(directory, model, scheme, kind, enabled, *, inputs=None, steps=ST
     errors = [line for line in logs.splitlines() if ERROR.search(line)]
     r.check(not errors, f"no clipping, failed chemistry, invalid arithmetic or abort ({errors[:2]})")
     blocks = cu.STEP.split(text)[2::2]
-    r.check([[float(t) for t in cadence.SOLVE.findall(b)] for b in blocks] == [[cu.DT]] * steps,
-            "one complete 720 s MICM solve per step")
+    r.check([[float(t) for t in cadence.SOLVE.findall(b)] for b in blocks] == [[dt]] * steps,
+            f"one complete {dt:g} s MICM solve per step")
     r.check("lightning source disabled" in text and
             [float(v) for v in re.findall(r"Effective absolute tolerance for NO: (\S+)", text)] == [NO_ATOL],
             "lightning disabled and effective NO tolerance verified")
@@ -213,13 +213,16 @@ def check_case(directory, model, scheme, kind, enabled, *, inputs=None, steps=ST
     mapping = [("q" + name, int(i)) for name, i in cu.MAPPED.findall(text)]
     valid = r.check(sorted(n for n, i in mapping) == sorted(gases) and len({i for n, i in mapping}) == len(gases),
                     f"unique gas map {mapping}")
-    history = check_history(r, directory, kind, scheme == "gf", steps, stride)
+    history = check_history(r, directory, kind, scheme == "gf", steps, stride, dt)
     if enabled:
+        # A failed history invariant is precisely when the individual
+        # boundaries matter most. Still require intact budgets before use.
+        previous = len(r.data["failures"])
         for process in PROCESSES:
-            cu.check_budget_lines(r, text, process, steps, scheme == "gf", ngases=len(gases))
-        cadence.check_held(r, text, cadence.schedule(steps, cadence.DT), 8, False, scheme == "gf")
-        if valid and history and not r.data["failures"]:
-            rows = checked_rows(r, text, kind, mapping, steps)
+            cu.check_budget_lines(r, text, process, steps, scheme == "gf", ngases=len(gases), dt=dt)
+        cadence.check_held(r, text, [i * dt for i in range(steps)], 8, False, scheme == "gf", dt=dt)
+        if valid and history and len(r.data["failures"]) == previous:
+            rows = checked_rows(r, text, kind, mapping, steps, dt)
             if rows:
                 for (process, gas), records in rows.items():
                     r.metrics["budgets"][process]["gases"][gas].update(

@@ -29,11 +29,16 @@ for name in "$@"; do
         exit 2
     fi
     suite=mesoscale_reference
-    if [[ ${BASH_REMATCH[1]} == gf ]]; then suite=convection_permitting; fi
+    dt=720
+    if [[ ${BASH_REMATCH[1]} == gf ]]; then
+        # The 720 s GF pilot added NO in resolved transport near the end of day one.
+        suite=convection_permitting
+        dt=360
+    fi
     chemistry=${BASH_REMATCH[2]}
     enabled=.false.
     if [[ ${BASH_REMATCH[3]} == on ]]; then enabled=.true.; fi
-    stage "$name" suite="$suite" chemistry="$chemistry" cu_transport="$enabled" \
+    stage "$name" suite="$suite" dt="$dt" chemistry="$chemistry" cu_transport="$enabled" \
         pbl_transport="$enabled" budget=.true. conv_interval=none history=day \
         duration=1_00:00:00 restart_interval=none ranks=8
     echo "== $name"
