@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Qualify Grell-Freitas and MYNN EDMF on the eight-rank 120-km case (#41).
-# Usage: check_cu_gf.sh CASE_ROOT RUN_ROOT MODEL [BASE_RUN]
+# Usage: check_cu_gf.sh CASE_ROOT RUN_ROOT MODEL [BASE_RUN|--gates-only]
+# --gates-only runs just the initialization rejections on the current build.
 # As for check_cu_ntiedtke.sh, supply a new run root and, for the disabled-path
 # comparison, an off run of the pre-change model with suite=convection_permitting.
 set -euo pipefail
@@ -11,10 +12,14 @@ suite=suite=convection_permitting
 cu=("$suite" cu_transport=.true. budget=.true.)
 coupled=("${cu[@]}" pbl_transport=.true.)
 step=duration=00:12:00
-stage off "$suite"
-stage cu "${cu[@]}"
-stage cu-zero "${cu[@]}" init=gas_init_zero_NO2.nc duration=01:00:00
-stage cu-mynn "${coupled[@]}"
+cases=()
+if (( ! gates_only )); then
+    stage off "$suite"
+    stage cu "${cu[@]}"
+    stage cu-zero "${cu[@]}" init=gas_init_zero_NO2.nc duration=01:00:00
+    stage cu-mynn "${coupled[@]}"
+    cases=(off cu cu-zero cu-mynn)
+fi
 stage gate-pbl-only "$suite" pbl_transport=.true. cu_transport=.false. "$step"
 stage gate-ysu "${coupled[@]}" pbl=bl_ysu sfclayer=sf_monin_obukhov_rev "$step"
 stage gate-deep "${cu[@]}" closure_deep=1 "$step"
@@ -22,13 +27,15 @@ stage gate-shallow "${cu[@]}" closure_shallow=0 "$step"
 stage gate-edmf "${coupled[@]}" mynn_edmf=0 "$step"
 stage gate-dd "${coupled[@]}" mynn_edmf_dd=1 "$step"
 stage gate-interval "${cu[@]}" conv_interval=00:10:00 "$step"
-cases=(off cu cu-zero cu-mynn gate-pbl-only gate-ysu gate-deep gate-shallow gate-edmf gate-dd gate-interval)
-sha256sum "$run_root"/off/MP_THOMPSON_*_DATA.DBL > "$prov/thompson-sha256.txt"
+cases+=(gate-pbl-only gate-ysu gate-deep gate-shallow gate-edmf gate-dd gate-interval)
+sha256sum "$run_root"/gate-pbl-only/MP_THOMPSON_*_DATA.DBL > "$prov/thompson-sha256.txt"
 
 run_cases
 mynn=(--convection cu_grell_freitas --pbl bl_mynn --sfclayer sf_mynn)
-check_cases cu-mynn "${mynn[@]}"
-check cu-mynn cu pair "$run_root/cu-mynn" "$run_root/cu" --label cu --equal-gas qNO2 --differ-gas qNO --differ-gas qO3
+if (( ! gates_only )); then
+    check_cases cu-mynn "${mynn[@]}"
+    check cu-mynn cu pair "$run_root/cu-mynn" "$run_root/cu" --label cu --equal-gas qNO2 --differ-gas qNO --differ-gas qO3
+fi
 
 echo "== gate cases"
 pbl_error="[transport] MICM gas PBL transport is not supported with bl_mynn:"

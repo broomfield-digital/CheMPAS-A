@@ -1,12 +1,18 @@
 # Shared staging, execution and checks for check_cu_ntiedtke.sh and check_cu_gf.sh.
 if (( $# < 3 || $# > 4 )); then
-    echo "Usage: $0 CASE_ROOT RUN_ROOT MODEL [BASE_RUN]" >&2
+    echo "Usage: $0 CASE_ROOT RUN_ROOT MODEL [BASE_RUN|--gates-only]" >&2
     exit 2
 fi
 case_root=$(cd "$1" && pwd)
 run_root=$2
 model=$(realpath "$3")
-base_run=${4:+$(cd "$4" && pwd)}
+gates_only=0
+base_run=
+if [[ ${4:-} == --gates-only ]]; then
+    gates_only=1
+elif [[ -n ${4:-} ]]; then
+    base_run=$(cd "$4" && pwd)
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 test -x "$model"

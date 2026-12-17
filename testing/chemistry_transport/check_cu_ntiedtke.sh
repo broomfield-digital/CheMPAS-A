@@ -3,7 +3,8 @@
 # x1.40962 mesh from GFS for 2024-10-15 00 UTC, mesoscale_reference (YSU, new Tiedtke), eight
 # ranks, config_dt = 720, three inert gases with vertical structure (cu_cases.sh).
 #
-# Usage: check_cu_ntiedtke.sh CASE_ROOT RUN_ROOT MODEL [BASE_RUN]
+# Usage: check_cu_ntiedtke.sh CASE_ROOT RUN_ROOT MODEL [BASE_RUN|--gates-only]
+# --gates-only runs just the initialization rejections on the current build.
 #
 # CASE_ROOT is the case staged by prepare_global_120km.sh, MODEL the production atmosphere_model
 # (built by build_model.sh) and BASE_RUN, if given, a run of case off made with the stage's base
@@ -17,6 +18,7 @@
 #   gate-pbl-only  PBL gas transport on, convective off: stops with the pairing rule's message
 #   gate-mynn      bl_mynn and sf_mynn, both on: stops, the pair is not qualified
 #   gate-kf        cu_kain_fritsch, convective on: stops, no adapter
+#   gate-original  cu_tiedtke, convective on: stops, no adapter
 #   gate-interval  config_conv_interval shorter than config_dt: stops
 # The gate cases are staged for one step, in case a gate does not stop the model.
 #
@@ -43,21 +45,26 @@ set -euo pipefail
 source "$(dirname "$0")/cu_qualification.sh"
 
 echo "== stage"
-stage off
-stage cu cu_transport=.true. budget=.true.
-stage cu-zero cu_transport=.true. budget=.true. init=gas_init_zero_NO2.nc duration=01:00:00
-stage cu-ysu pbl_transport=.true. cu_transport=.true. budget=.true.
+cases=()
+if (( ! gates_only )); then
+    stage off
+    stage cu cu_transport=.true. budget=.true.
+    stage cu-zero cu_transport=.true. budget=.true. init=gas_init_zero_NO2.nc duration=01:00:00
+    stage cu-ysu pbl_transport=.true. cu_transport=.true. budget=.true.
+    cases=(off cu cu-zero cu-ysu)
+fi
 stage gate-pbl-only pbl_transport=.true. cu_transport=.false. budget=.true. duration=00:12:00
 stage gate-mynn pbl=bl_mynn sfclayer=sf_mynn pbl_transport=.true. cu_transport=.true. budget=.true. \
     duration=00:12:00
 stage gate-kf convection=cu_kain_fritsch cu_transport=.true. budget=.true. duration=00:12:00
+stage gate-original convection=cu_tiedtke cu_transport=.true. budget=.true. duration=00:12:00
 stage gate-interval conv_interval=00:10:00 cu_transport=.true. budget=.true. duration=00:12:00
-cases=(off cu cu-zero cu-ysu gate-pbl-only gate-mynn gate-kf gate-interval)
+cases+=(gate-pbl-only gate-mynn gate-kf gate-original gate-interval)
 
 run_cases
 ysu=(--convection cu_ntiedtke --pbl bl_ysu --sfclayer sf_monin_obukhov_rev)
 
-check_cases cu-ysu "${ysu[@]}"
+if (( ! gates_only )); then check_cases cu-ysu "${ysu[@]}"; fi
 
 echo "== gate cases"
 # The messages of pbl_gas_capability and cu_gas_capability, as tracer_transport_check_capability
@@ -72,6 +79,9 @@ bl_mynn with cu_grell_freitas or config_convection_scheme = 'off'" \
 gate_check gate-kf "[transport] MICM gas CU transport is not supported with cu_kain_fritsch: no MICM gas \
 adapter for this convection scheme; use cu_ntiedtke or cu_grell_freitas" \
     --convection cu_kain_fritsch --pbl bl_ysu --sfclayer sf_monin_obukhov_rev
+gate_check gate-original "[transport] MICM gas CU transport is not supported with cu_tiedtke: no MICM gas \
+adapter for this convection scheme; use cu_ntiedtke or cu_grell_freitas" \
+    --convection cu_tiedtke --pbl bl_ysu --sfclayer sf_monin_obukhov_rev
 gate_check gate-interval "[transport] MICM gas CU transport is not supported with cu_ntiedtke: config_conv_interval must be \
 'none' or at least one model step for convective MICM gas transport" "${ysu[@]}" --dt-cu 600
 
