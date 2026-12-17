@@ -478,6 +478,7 @@ def column_record(c):
     up_faces, down_faces = np.nonzero(c.mfu > 0)[0], np.nonzero(c.mfd < 0)[0]
     M, N = fluxes["plume"].M[0], fluxes["plume"].N[0]
     rec = dict(where=dict(rank=c.rank, refresh=c.ordinal, iCell=c.iCell, ktype=c.ktype, largest_flux=fmax),
+               nsub=a.nsub, nclosed=a.plumes.nclosed,
                groups=groups_of(c, c.mfu.max() < WEAK_FLUX), fluxes=fluxes, ix=ix,
                dt_x=nr.cross_check_step(a.courant, c.dt)[0], lddraf=bool(down_faces.size),
                zmfs=min(1.0, nr.CUCTRACER_LIMIT / max(nr.moist_courant(c.mfu, c.p, c.dt, ix.kctop[0]), 1e-300)),
@@ -679,9 +680,10 @@ def measure(capture_dir, dt):
     for g, by_plume in hum["face"].items():
         for plume, by_low in by_plume.items():
             for kind in ("unweighted", "weighted"):
-                d = by_low["at_least_1e-10"][kind]
-                if d["n"]:
-                    terms_list.append((f"face {kind}, flux >= 1e-10", g, plume, d["max"]))
+                for key, threshold in (("at_least_1e-10", ">= 1e-10"), ("below_1e-10", "< 1e-10")):
+                    d = by_low[key][kind]
+                    if d["n"]:
+                        terms_list.append((f"face {kind}, flux {threshold}", g, plume, d["max"]))
     for g, by_plume in hum["reconcile"].items():
         for plume, by_kind in by_plume.items():
             for kind, d in by_kind.items():

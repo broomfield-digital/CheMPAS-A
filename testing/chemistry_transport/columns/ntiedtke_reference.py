@@ -75,7 +75,7 @@ Four parts, each written from its rule and not from the Fortran:
      start       a downdraft leaves its top layer s as a*cu(s) + (1-a)*q(s), a in [0, 1], a = 0 (the
                  environment);
      compensate  upwind per plume, -M(f) q(f) + N(f) q(f-1), or the net flux with the layer above,
-                 -(M(f) - N(f)) q(f);
+                 -(M(f) - N(f)) q(f), or net upwind, which uses q(f-1) where N(f) > M(f);
    an unknown value of a switch raises on construction. The coordinates are those of the plumes passed
    (column_fluxes): dry (the adapter's plumes with its dry fractions, part 2, entrainment by continuity, on m_d)
    or the scheme's moist ones (the exports as they are, with no closure, the entrainment by continuity
@@ -433,7 +433,7 @@ class Variant:
     coordinates are not a switch: they are those of the Fluxes passed to one_step."""
     detrain: str = "mixed"              # or "entering"
     start: float = 0.0                  # a: a downdraft starts as a*updraft + (1-a)*environment
-    compensate: str = "upwind"          # or "above"
+    compensate: str = "upwind"          # or "above", "net_upwind"
     gate: bool = False
     masks: bool = False
     lowest: bool = False
@@ -442,8 +442,8 @@ class Variant:
     def __post_init__(self):
         if self.detrain not in ("mixed", "entering"):
             raise ValueError(f"detrain {self.detrain!r} is neither 'mixed' nor 'entering'")
-        if self.compensate not in ("upwind", "above"):
-            raise ValueError(f"compensate {self.compensate!r} is neither 'upwind' nor 'above'")
+        if self.compensate not in ("upwind", "above", "net_upwind"):
+            raise ValueError(f"unknown compensation rule {self.compensate!r}")
         if isinstance(self.start, bool) or not isinstance(self.start, (int, float)) or not 0 <= self.start <= 1:
             raise ValueError(f"start {self.start!r} is not a number in [0, 1]")
         for name in ("gate", "masks", "lowest", "least_flux"):
@@ -595,6 +595,8 @@ def one_step(fl, q, v, dt=None, ix=None):
     Mi, Ni = M[:, None, 1:nz], N[:, None, 1:nz]
     if v.compensate == "upwind":
         comp = -Mi * q[:, :, 1:nz] + Ni * q[:, :, :nz - 1]
+    elif v.compensate == "net_upwind":
+        comp = (Ni - Mi) * np.where(Ni > Mi, q[:, :, :nz - 1], q[:, :, 1:nz])
     else:
         comp = -(Mi - Ni) * q[:, :, 1:nz]
     F = np.zeros((nc, nt, nz + 1))
