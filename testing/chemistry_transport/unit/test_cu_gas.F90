@@ -299,7 +299,8 @@ program test_cu_gas
    call pbl_edmf_column(dt_thin, m_thin, Mu, Eu, Nd, Ed, qtb, nsub, ok)
    call check(ok .and. nsub == 55, 'thin upper layers at 720 s: the stored plumes need 55 substeps')
    qta = qt0
-   call cu_gas_apply(1, dt_thin, m_thin, qta)
+   call cu_gas_apply(1, dt_thin, m_thin, qta, nsub)
+   call check(nsub == 55, 'CU adapter returns the substeps used for the budget')
    call check(all(transfer(qta, [0_I8KIND]) == transfer(qtb, [0_I8KIND])), &
               'thin upper layers: cu_gas_apply is pbl_edmf_column, bitwise')
    worst = 0.0_RKIND

@@ -61,7 +61,8 @@
  pbl_gas_active = mode /= MODE_OFF
  end function pbl_gas_active
 
- subroutine pbl_gas_apply(iCell,dt,m_d,q)
+ subroutine pbl_gas_apply(iCell,dt,m_d,q,substeps)
+ integer,optional,intent(out):: substeps
  integer,intent(in):: iCell
  real(kind=RKIND),intent(in):: dt
  real(kind=RKIND),intent(in),dimension(:):: m_d
@@ -69,6 +70,7 @@
  real(kind=RKIND),dimension(size(m_d)+1):: G
  integer:: k,n
 
+ if(present(substeps)) substeps = 1
  select case(mode)
     case(MODE_SOURCE)
        do k = 1, size(q,2)

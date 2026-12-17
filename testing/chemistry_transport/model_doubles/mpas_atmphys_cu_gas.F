@@ -146,7 +146,8 @@
  cu_gas_active = mode == MODE_SOURCE .or. mode == MODE_PLUME
  end function cu_gas_active
 
- subroutine cu_gas_apply(iCell,dt,m_d,q)
+ subroutine cu_gas_apply(iCell,dt,m_d,q,substeps)
+ integer,optional,intent(out):: substeps
  integer,intent(in):: iCell
  real(kind=RKIND),intent(in):: dt
  real(kind=RKIND),intent(in),dimension(:):: m_d
@@ -158,6 +159,7 @@
  logical:: ok
  integer:: k,n,nsub
 
+ if(present(substeps)) substeps = 1
  select case(mode)
     case(MODE_SOURCE)
        do k = 1, size(q,2)
@@ -174,6 +176,7 @@
        Eu(:,1) = 0._RKIND
        Eu(1,1) = M0
        call pbl_edmf_column(dt,m_d,Mu,Eu,Nd,Ed,q,nsub,ok)
+       if(present(substeps)) substeps = nsub
        if(.not.ok) call physics_error_fatal('[transport-test] CU gas test double: plume transport failed')
  end select
  end subroutine cu_gas_apply

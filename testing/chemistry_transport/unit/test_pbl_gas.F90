@@ -113,7 +113,8 @@ program test_pbl_gas
    q0(1,:) = [4.0e-9_RKIND, 1.0e-9_RKIND, 0.0_RKIND, 2.0e-9_RKIND]
    q0(2,:) = 0.0_RKIND
    q = q0
-   call pbl_gas_apply(1, 30.0_RKIND, m_d, q)
+   call pbl_gas_apply(1, 30.0_RKIND, m_d, q, nsub)
+   call check(nsub == 1, 'local diffusion takes one full step')
    call pbl_gas_exchange(kzq, m_d, dz, G, ok)
    q_ref = q0
    call pbl_diffuse_column(30.0_RKIND, m_d, G, q_ref)

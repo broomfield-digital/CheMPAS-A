@@ -36,12 +36,14 @@
  pbl_gas_active = pbl_double_active .and. mod(iCell,2) == 1
  end function pbl_gas_active
 
- subroutine pbl_gas_apply(iCell,dt,m_d,q)
+ subroutine pbl_gas_apply(iCell,dt,m_d,q,substeps)
+ integer,optional,intent(out):: substeps
  integer,intent(in):: iCell
  real(kind=RKIND),intent(in):: dt,m_d(:)
  real(kind=RKIND),intent(inout):: q(:,:)
  real(kind=RKIND):: moved
  integer:: n
+ if(present(substeps)) substeps = 1
  do n = 1, size(q,1)
     moved  = 0.5_RKIND*q(n,1)*m_d(1)
     q(n,1) = q(n,1) - moved/m_d(1)

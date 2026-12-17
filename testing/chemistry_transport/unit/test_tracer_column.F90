@@ -75,8 +75,9 @@ program test_tracer_column
    q1 = q0
    q1(1) = 0.0_RKIND
    q1(2) = q0(2) + q0(1)*m_d(1)/m_d(2)
-   call budget_accumulate(b, 2.0_RKIND, m_d, q0, q1, 3.0_RKIND)
-   call budget_accumulate(b, 1.0_RKIND, m_d, q0, q0, 3.0_RKIND)
+   call budget_accumulate(b, 2.0_RKIND, m_d, q0, q1, 3.0_RKIND, 7)
+   call budget_accumulate(b, 1.0_RKIND, m_d, q0, q0, 3.0_RKIND, 1)
+   call check(b%max_nsub == 7 .and. b%max_dq == maxval(abs(q1-q0)), 'budget retains both maxima across columns')
    call check(b%active_columns == 2, 'budget counts active columns')
    call check(abs(b%mass_before - 3.0_RKIND*1.0e-9_RKIND*sum(m_d)) <= 1.0e-12_RKIND*b%mass_before, &
               'budget mass is area-weighted')
@@ -85,6 +86,8 @@ program test_tracer_column
    call check(b%qmin == 0.0_RKIND .and. abs(b%qmax - q1(2)) <= 1.0e-24_RKIND .and. b%dt_applied == 3.0_RKIND, &
               'budget records extremes and applied dt')
    call check(b%boundary_flux == 0.0_RKIND, 'closed columns have no boundary flux')
+   call budget_reset(b)
+   call check(b%max_nsub == 0 .and. b%max_dq == 0.0_RKIND, 'inactive budgets clear substeps and layer changes')
 
    ! Capability: only an enabled, unsupported configuration fails.
    call check(capability_failure(.true., .false.), 'enabled unsupported configuration fails')

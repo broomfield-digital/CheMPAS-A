@@ -30,10 +30,12 @@
  cu_gas_active = cu_double_active .and. iCell <= 2
  end function cu_gas_active
 
- subroutine cu_gas_apply(iCell,dt,m_d,q)
+ subroutine cu_gas_apply(iCell,dt,m_d,q,substeps)
+ integer,optional,intent(out):: substeps
  integer,intent(in):: iCell
  real(kind=RKIND),intent(in):: dt,m_d(:)
  real(kind=RKIND),intent(inout):: q(:,:)
+ if(present(substeps)) substeps = 1
  q(1,3) = q(1,3) + q(1,2)*m_d(2)/m_d(3)
  q(1,2) = 0._RKIND
  q(2,3) = 2._RKIND*q(2,3)
