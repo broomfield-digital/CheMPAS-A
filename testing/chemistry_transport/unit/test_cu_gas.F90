@@ -33,8 +33,8 @@
 !     NaN export, stored as invalid and inactive, and counted by the next census as stored columns with no
 !     convection type and no closure (the export too short for the cache has a closure the adapter made).
 !   - cu_gas_capability: convection off is supported at any interval and thread count; new Tiedtke is supported
-!     at the default interval with one thread, as is Grell-Freitas with its default closures; any other scheme has no
-!     adapter; an active scheme at a nondefault interval or with two threads is rejected, the scheme named
+!     at intervals >= dt with one thread, as is Grell-Freitas with its default closures; any other scheme has no
+!     adapter; an active scheme at an interval < dt or with two threads is rejected, the scheme named
 !     before the interval and the interval before the threads. Without initialization transport is not enabled.
 program test_cu_gas
 
@@ -760,42 +760,45 @@ program test_cu_gas
 
    ! ---- capability: one case for each row of the table, then the interval and thread rules
    call check(.not. cu_gas_enabled(), 'without initialization convective gas transport is not enabled')
-   call capability('off', 'none', 1)
+   call capability('off', 720, 1)
    call check(supported .and. len_trim(reason) == 0, 'convection off is supported (and transports nothing)')
-   call capability('cu_ntiedtke', 'none', 1)
+   call capability('cu_ntiedtke', 720, 1)
    call check(supported .and. len_trim(reason) == 0, 'new Tiedtke at the default interval, one thread, is supported')
-   call capability('cu_grell_freitas', 'none', 1)
+   call capability('cu_grell_freitas', 720, 1)
    call check(supported .and. len_trim(reason) == 0, 'Grell-Freitas supports the default closures')
-   call cu_gas_capability('cu_grell_freitas', 'none', 1, supported, reason, 0, 8)
+   call cu_gas_capability('cu_grell_freitas', 720._RKIND, 720._RKIND, 1, supported, reason, 0, 8)
    call check(supported, 'Grell-Freitas supports deep 0, shallow 8')
-   call cu_gas_capability('cu_grell_freitas', 'none', 1, supported, reason, 1, 8)
+   call cu_gas_capability('cu_grell_freitas', 720._RKIND, 720._RKIND, 1, supported, reason, 1, 8)
    call check(.not. supported .and. index(reason, 'closure_deep') > 0, 'reject a different deep closure')
-   call cu_gas_capability('cu_grell_freitas', 'none', 1, supported, reason, 0, 0)
+   call cu_gas_capability('cu_grell_freitas', 720._RKIND, 720._RKIND, 1, supported, reason, 0, 0)
    call check(.not. supported .and. index(reason, 'closure_shallow') > 0, 'reject a different shallow closure')
-   call capability('cu_grell_freitas', 'none', 2)
+   call capability('cu_grell_freitas', 720, 2)
    call check(.not. supported .and. index(reason, 'OpenMP') > 0, 'Grell-Freitas with two threads is rejected')
-   call capability('cu_kain_fritsch', 'none', 1)
+   call capability('cu_kain_fritsch', 720, 1)
    call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
               'Kain-Fritsch is rejected: no adapter')
-   call capability('cu_tiedtke', 'none', 1)
+   call capability('cu_tiedtke', 720, 1)
    call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
               'original Tiedtke is rejected: no adapter')
-   call capability('cu_other', 'none', 1)
+   call capability('cu_other', 720, 1)
    call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
               'an unknown convection scheme is rejected: no adapter')
-   call capability('cu_ntiedtke', '00:30:00', 1)
-   call check(.not. supported .and. index(reason, 'config_conv_interval = ''none''') > 0, &
-              'new Tiedtke at a nondefault convection interval is rejected: not qualified yet')
-   call capability('cu_ntiedtke', 'none', 2)
+   call capability('cu_ntiedtke', 1800, 1)
+   call check(supported .and. len_trim(reason) == 0, 'new Tiedtke at 2.5 steps')
+   call capability('cu_grell_freitas', 2160, 1)
+   call check(supported .and. len_trim(reason) == 0, 'Grell-Freitas at 3 steps')
+   call capability('cu_ntiedtke', 600, 1)
+   call check(.not. supported .and. index(reason, 'config_conv_interval') > 0, 'interval shorter than one model step')
+   call capability('cu_ntiedtke', 720, 2)
    call check(.not. supported .and. index(reason, 'OpenMP') > 0, 'new Tiedtke with two OpenMP threads is rejected')
-   call capability('cu_ntiedtke', '00:30:00', 2)
+   call capability('cu_ntiedtke', 600, 2)
    call check(.not. supported .and. index(reason, 'config_conv_interval') > 0 .and. index(reason, 'OpenMP') == 0, &
-              'new Tiedtke at a nondefault interval with two threads: the interval is named first')
-   call capability('cu_grell_freitas', '00:30:00', 2)
+              'new Tiedtke at an interval < dt with two threads: the interval is named first')
+   call capability('cu_grell_freitas', 600, 2)
    call check(.not. supported .and. index(reason, 'config_conv_interval') > 0 .and. index(reason, 'OpenMP') == 0, &
-              'Grell-Freitas at a nondefault interval with two threads: the interval is named first')
-   call capability('off', '00:30:00', 2)
-   call check(supported .and. len_trim(reason) == 0, 'convection off at a nondefault interval with two threads is supported')
+              'Grell-Freitas at an interval < dt with two threads: the interval is named first')
+   call capability('off', 600, 2)
+   call check(supported .and. len_trim(reason) == 0, 'convection off at an interval < dt with two threads is supported')
 
    call finish('test_cu_gas')
 
@@ -946,12 +949,12 @@ contains
    end subroutine expect_adapter_rejected
 
    ! cu_gas_capability, with a reason that it must overwrite (cleared when supported)
-   subroutine capability(convection_scheme, conv_interval, nthreads)
-      character(len=*), intent(in) :: convection_scheme, conv_interval
-      integer, intent(in) :: nthreads
+   subroutine capability(convection_scheme, seconds, nthreads)
+      character(len=*), intent(in) :: convection_scheme
+      integer, intent(in) :: seconds, nthreads
 
       reason = 'not set'
-      call cu_gas_capability(convection_scheme, conv_interval, nthreads, supported, reason)
+      call cu_gas_capability(convection_scheme, real(seconds,RKIND), 720._RKIND, nthreads, supported, reason)
    end subroutine capability
 
    ! x is y within 1e-15 of the humid hand export's largest dry flux, 3/1.02

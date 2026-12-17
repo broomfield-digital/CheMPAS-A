@@ -63,6 +63,7 @@ sources=(
     "$core/physics/mpas_atmphys_pbl_diffusion.F"
     "$core/physics/mpas_atmphys_pbl_edmf.F"
     "$core/physics/mpas_atmphys_pbl_gas.F"
+    "$core/physics/mpas_atmphys_vars.F"
     "$core/physics/mpas_atmphys_cu_gas.F"
     "$core/physics/mpas_atmphys_tracer_transport.F"
 )
@@ -97,6 +98,10 @@ fpe_trap=(test_cu_gas test_cu_gf_column)
 # compile SOURCE TEST: compile one source file for the test TEST
 compile() {
     local src=$1 for_test=$2 flags=$FFLAGS
+    if [[ $src == */mpas_atmphys_vars.F ]]; then
+        # The atmosphere build supplies NoahmpIOVarType, used by the physics clock module.
+        flags="$flags -I$core/physics/physics_noahmp/drivers/mpas"
+    fi
     if [[ $src == */module_cu_gf.mpas.F ]]; then
         flags="$flags -Dmpas"
     fi

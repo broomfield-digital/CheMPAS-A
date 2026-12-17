@@ -153,6 +153,7 @@ def test_census_lines_are_parsed():
                                    closed=4) + "\n" + line(720.0, 1, process="CU") + "\n")
     assert rows == [{"t": 720.0, "refresh": 0.0, "columns": 40962, "deep": 310, "shallow": 1205, "midlevel": 17,
                      "closed": 4}], rows
+    assert ctb.parse_census(census(0.0) + " inactive_ranks=2\n")[0]["inactive_ranks"] == 2
 
 
 def test_census_is_not_a_budget_line():

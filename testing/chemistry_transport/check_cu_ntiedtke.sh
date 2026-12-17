@@ -17,7 +17,7 @@
 #   gate-pbl-only  PBL gas transport on, convective off: stops with the pairing rule's message
 #   gate-mynn      bl_mynn and sf_mynn, both on: stops, the pair is not qualified
 #   gate-kf        cu_kain_fritsch, convective on: stops, no adapter
-#   gate-interval  config_conv_interval = '00:30:00', convective on: stops, interval not qualified
+#   gate-interval  config_conv_interval shorter than config_dt: stops
 # The gate cases are staged for one step, in case a gate does not stop the model.
 #
 # The checks are in check_cu_ntiedtke.py, whose self-test runs first:
@@ -51,7 +51,7 @@ stage gate-pbl-only pbl_transport=.true. cu_transport=.false. budget=.true. dura
 stage gate-mynn pbl=bl_mynn sfclayer=sf_mynn pbl_transport=.true. cu_transport=.true. budget=.true. \
     duration=00:12:00
 stage gate-kf convection=cu_kain_fritsch cu_transport=.true. budget=.true. duration=00:12:00
-stage gate-interval conv_interval=00:30:00 cu_transport=.true. budget=.true. duration=00:12:00
+stage gate-interval conv_interval=00:10:00 cu_transport=.true. budget=.true. duration=00:12:00
 cases=(off cu cu-zero cu-ysu gate-pbl-only gate-mynn gate-kf gate-interval)
 
 run_cases
@@ -72,9 +72,7 @@ bl_mynn with cu_grell_freitas or config_convection_scheme = 'off'" \
 gate_check gate-kf "[transport] MICM gas CU transport is not supported with cu_kain_fritsch: no MICM gas \
 adapter for this convection scheme; use cu_ntiedtke or cu_grell_freitas" \
     --convection cu_kain_fritsch --pbl bl_ysu --sfclayer sf_monin_obukhov_rev
-gate_check gate-interval "[transport] MICM gas CU transport is not supported with cu_ntiedtke: convective \
-MICM gas transport is not qualified yet at a convection interval other than the default (#41); set \
-config_conv_interval = 'none'" \
-    "${ysu[@]}" --dt-cu 1800
+gate_check gate-interval "[transport] MICM gas CU transport is not supported with cu_ntiedtke: config_conv_interval must be \
+'none' or at least one model step for convective MICM gas transport" "${ysu[@]}" --dt-cu 600
 
 summarize

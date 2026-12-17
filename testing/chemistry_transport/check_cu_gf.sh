@@ -21,7 +21,7 @@ stage gate-deep "${cu[@]}" closure_deep=1 "$step"
 stage gate-shallow "${cu[@]}" closure_shallow=0 "$step"
 stage gate-edmf "${coupled[@]}" mynn_edmf=0 "$step"
 stage gate-dd "${coupled[@]}" mynn_edmf_dd=1 "$step"
-stage gate-interval "${cu[@]}" conv_interval=00:30:00 "$step"
+stage gate-interval "${cu[@]}" conv_interval=00:10:00 "$step"
 cases=(off cu cu-zero cu-mynn gate-pbl-only gate-ysu gate-deep gate-shallow gate-edmf gate-dd gate-interval)
 sha256sum "$run_root"/off/MP_THOMPSON_*_DATA.DBL > "$prov/thompson-sha256.txt"
 
@@ -46,7 +46,7 @@ for gate in gate-edmf gate-dd; do
     gate_check "$gate" "$pbl_error MYNN with Grell-Freitas gas transport requires config_mynn_edmf = 1 \
 and config_mynn_edmf_dd = 0" "${mynn[@]}"
 done
-gate_check gate-interval "$cu_error convective MICM gas transport is not qualified yet at a convection interval \
-other than the default (#41); set config_conv_interval = 'none'" "${mynn[@]}" --dt-cu 1800
+gate_check gate-interval "$cu_error config_conv_interval must be \
+'none' or at least one model step for convective MICM gas transport" "${mynn[@]}" --dt-cu 600
 
 summarize

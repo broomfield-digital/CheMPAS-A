@@ -18,6 +18,7 @@ ranks:
 
   [transport] census CU t=<s> refresh=<s> columns=<columns stored> deep=<n>
       shallow=<n> midlevel=<n> closed=<detrainments the adapter closed>
+      inactive_ranks=<ranks with no active column, absent before C5>
 
 Checks on the lines of --process (PBL by default):
   - every numeric field is finite (gfortran's MAX/MIN reductions drop NaN, so
@@ -61,7 +62,8 @@ LINE = re.compile(
     r"refresh=(?P<refresh>\S+) dt=(?P<dt>\S+)")
 CENSUS = re.compile(
     r"\[transport\] census CU t=(?P<t>\S+) refresh=(?P<refresh>\S+) columns=(?P<columns>\d+) deep=(?P<deep>\d+) "
-    r"shallow=(?P<shallow>\d+) midlevel=(?P<midlevel>\d+) closed=(?P<closed>\d+)")
+    r"shallow=(?P<shallow>\d+) midlevel=(?P<midlevel>\d+) closed=(?P<closed>\d+)"
+    r"(?: inactive_ranks=(?P<inactive_ranks>\d+))?")
 TIME_TOL = 1.0e-6   # [s]; model times are exact multiples of the step
 NUMERIC = ("t", "before", "after", "increment", "rel", "residual", "qmin", "qmax", "refresh", "dt")
 TYPES = {"deep": "deep", "shallow": "shallow", "midlevel": "mid-level"}
@@ -79,7 +81,7 @@ def parse(text):
 
 def parse_census(text):
     """Census records (dicts) of every CU census line in the log text, in order."""
-    return [{k: (float(v) if k in ("t", "refresh") else int(v)) for k, v in m.groupdict().items()}
+    return [{k: (float(v) if k in ("t", "refresh") else int(v)) for k, v in m.groupdict().items() if v is not None}
             for m in CENSUS.finditer(text)]
 
 
