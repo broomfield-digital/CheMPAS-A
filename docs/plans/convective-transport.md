@@ -1,6 +1,8 @@
 # Implementation plan: convective transport of MICM tracers
 
 See the [user guide and supported settings](../convective-transport.md).
+The [C8 record](#c8-record) extends the coupled tests to 24 hours and
+shows [redistribution by height](#vertical-redistribution).
 The [C7 review](#c7-record) addresses the new Tiedtke modeling questions.
 The [C6 record](#c6-record) covers coupled LNOx and Chapman/NOx on
 the 120-km global case with [per-gas results](convective-transport-c6.csv).
@@ -398,6 +400,9 @@ Requirements kept from the original plan:
   The [user guide](../convective-transport.md) lists supported settings.
 - [x] C7 completed on 2026-12-16. The [new Tiedtke review](#c7-record)
   covers all 30 calls and the four modeling choices from C3.
+- [x] C8 completed on 2026-12-17. Both suites passed the [24-hour
+  runs](#c8-record) with staged NO tolerances. New Tiedtke used 720 s
+  and Grell-Freitas used [360 s](#why-the-gf-day-uses-360-seconds).
 - [ ] Close [NCAR #41](https://github.com/NCAR/CheMPAS-A/issues/41).
   The upstream branch predates these changes. The issue also lists
   Clang/Flang, which the refreshed qualification plan defers.
@@ -2455,6 +2460,8 @@ fluxes and limiting rules.
 
 The study uses `199ea916` for the switches, `f449f69e` for the dry-mass
 and face-count checks and `ebf4fc24` for the isolated trace build.
+The trace executable had SHA-256
+`949450bbffec4250cc99e0e990e90cc96e052a4d1fcb5bd53b49b1381554573f`.
 
 ### Reproducing C7 on this Mac
 
@@ -2530,6 +2537,309 @@ python "$tests/measure_cu_ntiedtke.py" "$work/subset" --measure --json "$work/me
 The last command returns 1 for findings. Inspect the list in the JSON.
 The Mac replay had 14 flags, all for the three humidity sensitivities
 discussed above. The C3 Orion record has its own capture and extrema.
+
+## C8 record
+
+**All eight 24-hour runs passed at the timesteps below.** The eight-rank
+GCC runs passed 994 checks with a relative conservation limit of
+`1e-12`. The largest relative drift of any conserved family was
+`5.28e-14` in the saved histories. The largest relative change at a
+checked operator boundary was `5.40e-14`. All saved gas values
+were nonnegative. Every gas started bitwise identical to its control
+and changed with transport enabled. All 16 non-gas fields for new
+Tiedtke and all 18 for Grell-Freitas remained bitwise identical to
+their controls at every output.
+
+Two settings limit the scope of this result on the 120 km global case.
+
+- **Timestep.** Use 720 s with new Tiedtke + YSU and 360 s with
+  Grell-Freitas + MYNN-EDMF. The [720 s GF pilot](#why-the-gf-day-uses-360-seconds)
+  failed nitrogen conservation in resolved advection late on day one.
+- **Chemistry.** The staged copies use the [C6 NO absolute
+  tolerance](#experiments-and-solver-sensitivity) of `1e-18` mol/m³.
+  The [nighttime box tests](#why-the-no-tolerance-matters) measure
+  the nitrogen gain at looser settings.
+
+The cases test numerical conservation and vertical redistribution.
+The production model and the distributed mechanisms are unchanged.
+These experiments do not establish physical accuracy against observations.
+
+### Day-long transport budgets
+
+This extension starts from the [C6 global inputs](#experiments-and-solver-sensitivity)
+at 2024-10-15 00 UTC. Each suite ran with both chemistry mechanisms
+and with both gas processes on or both off. The grid, eight ranks,
+single thread, 55 layers, grid-coordinate solar forcing and mechanisms
+match C6. Sources and external sinks remain off. Native physics and
+resolved scalar transport run in both members of each pair. The
+chemistry, PBL and convection calls run every step. The Chapman/NOx
+TUV-x update interval is 3,600 s.
+
+The model writes history at hours 0, 6, 12, 18 and 24. For each gas the
+checker uses the [C6 dry mass and molar weights](#accounting-at-each-boundary)
+to test both invariants at every output. The enabled cases also supply
+the domain inventory after each chemistry solve, the PBL budget on all
+40,962 cells, and CU on active cells. Adding the CU increment to the
+post-PBL total gives the domain inventory after CU. Every interval
+between those totals and the next PBL input tests **resolved transport
+and the next chemistry solve together**. The first solve and last
+resolved update of each six-hour interval can also be checked in
+isolation using the saved histories. The four chemical changes sampled
+this way cannot be summed as a daily total.
+
+| Enabled suite | Chemistry | Steps | Active CU columns per call | Peak CU layer change (kg/kg) | Maximum column residual | Largest sum of absolute relative increments | Maximum relative invariant change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| New Tiedtke + YSU | LNOx | 120 | 16,097–29,588 | 3.1054e-7 | 2.0486e-15 | 2.2084e-16 | 3.9558e-15 |
+| New Tiedtke + YSU | Chapman/NOx | 120 | 16,097–29,588 | 5.1929e-6 | 2.4333e-15 | 2.5326e-16 | 5.4047e-14 |
+| GF + MYNN | LNOx | 240 | 9,467–16,274 | 3.8707e-8 | 2.0425e-15 | 5.1687e-16 | 3.9558e-15 |
+| GF + MYNN | Chapman/NOx | 240 | 9,467–16,274 | 5.9682e-7 | 2.6037e-15 | 5.1514e-16 | 3.4982e-15 |
+
+The two chemistry runs in each suite had identical CU counts and
+plume censuses on every step. The most substeps were 6 for new Tiedtke,
+7 for GF, 1 for YSU and 2 for MYNN. Each gas moved in each process.
+Across 6,480 per-gas PBL and CU records the largest absolute relative
+increment was `8.58e-18`. The most negative intermediate value was
+about `−3.71e-33` kg/kg, within the frozen roundoff floor. At the
+saved boundaries the largest relative difference for a gas across
+the isolated resolved step was below `1.91e-15`. The largest family
+change was in new Tiedtke Chapman/NOx. The nitrogen change from the
+end of CU on step 62 to the next PBL input was `4.85e-14`. The output
+interval does not isolate its cause.
+
+The [case and species table](convective-transport-c8-budgets.csv)
+uses the [C6 column definitions](#accounting-at-each-boundary).
+`sampled_resolved_max_rel` covers the four isolated resolved updates.
+Control rows have no operator budgets.
+
+### Vertical redistribution
+
+After 24 hours, turning on PBL and CU gas transport together raised the
+mean height of LNOx nitrogen by 152 m with new Tiedtke and 176 m with
+Grell-Freitas. The lowest kilometre lost more than 2% of the global
+nitrogen inventory in both cases. Ozone moved in the opposite direction
+in all four experiments. Its mean height fell by 32 to 46 m.
+
+| Physics | Chemistry | Change in mean N height (m) | N below 1 km (%) | N at or above 10 km (%) | Change in mean O3 height (m) | O3 below 1 km (%) | O3 at or above 10 km (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| New Tiedtke + YSU | LNOx | +151.8 | −2.165 | +0.669 | −44.7 | +0.155 | −0.434 |
+| GF + MYNN | LNOx | +175.6 | −2.229 | +0.907 | −38.2 | +0.157 | −0.401 |
+| New Tiedtke + YSU | Chapman/NOx | +1.90e-6 | −1.01e-7 | −5.87e-9 | −46.3 | +0.056 | −0.525 |
+| GF + MYNN | Chapman/NOx | +9.05e-6 | −1.38e-7 | +4.14e-8 | −32.1 | +0.054 | −0.430 |
+
+Each percentage is the signed difference within a height range, on
+minus off, divided by the **global** amount of that tracer in the
+corresponding transport-off case at the same time.
+
+![Nitrogen shifts out of the lowest kilometre in LNOx. Ozone increases there in all four pairs.](convective-transport-c8.svg)
+
+LNOx starts with nonuniform NO and uniform NO2. In Chapman/NOx both
+start at a uniform 1 ppbv. The Chapman/NOx nitrogen distribution
+changed by less than `1.4e-7`% of the global total in every band even
+as the partition between NO and NO2 changed. At 24 hours the global
+NO amounts were 3.39% and 3.19% lower than the respective controls
+for new Tiedtke and GF. NO2 was 0.76% and 0.70% higher. The paired
+differences include the subsequent response of chemistry and resolved
+transport. They cannot separate CU from PBL or isolate the effect of
+changing convection schemes across the two timesteps.
+
+The [104 profiles](convective-transport-c8.csv) give the four output
+times after initialization. Species use kg and the conserved families
+use mol. For each cell, subtract the terrain height from `zgrid`,
+subtract gas mixing ratios before integration, and split a layer's dry
+mass in proportion to its thickness in each band. The last band includes
+everything at or above 15 km. Each run's mean height is the sum of
+layer inventories times their midpoint heights divided by that run's
+total inventory. An independent calculation using the overlap of each
+layer with each band reproduced all signed band differences within
+`4.8e-15` of their global control inventories.
+
+### Why the GF day uses 360 seconds
+
+The first GF LNOx case with transport on **failed** at the C6 timestep
+of 720 s. The final relative nitrogen gain was `3.205e-10`, above the
+`1e-12` limit. The last resolved step alone added 0.11269 kg of NO
+between the post-CU budget and history. The PBL and CU nitrogen changes
+were below `4e-16` relative. Ox stayed within `2.32e-15` in history.
+
+A separate diagnostic build traced the `max(0, scalar_new)` in
+`atm_advance_scalars_mono_work` in
+[MPAS time integration](../../src/core_atmosphere/dynamics/mpas_atm_time_integration.F).
+The replay reproduced all 21 history fields bit for bit and all 720
+per-gas budget records. The [51 corrections](convective-transport-c8-clip.csv)
+above `1e-15` kg all occurred in NO at four cells. They totalled
+1.558636 kg. Steps 118, 119 and 120 accounted for 1.011220, 0.434720
+and 0.112692 kg respectively. The largest single correction was on step
+118 at block 2, local cell 2124, layer 33. The raw mixing ratio was
+`−3.854e-13` kg/kg. The associated reset to zero added 1.008584 kg.
+
+The trace multiplies the negative of the raw mixing ratio by
+`rho_zz_int / (rdnw × invAreaCell)` to obtain the added mass. It also
+records vertical and horizontal outgoing air mass over a step divided
+by the starting dry layer mass. Their sum ranged from 1.071 to 1.698
+at the affected points. Above one, the upwind update used by the
+limiter can export more air than the layer contains. The driver's
+three dynamics splits still leave the final resolved scalar update
+with the full timestep. Subtracting the measured additions from the
+cumulative change across resolved transport and the next chemistry
+solve left at most `4.25e-15` of initial N and `3.55e-15` of initial Ox.
+
+This finding is distinct from the MICM clamp in the dark boxes. The
+GF retest halves `config_dt` for **both** chemistries and controls.
+All other GF namelist settings match the corresponding 720 s setup.
+The dynamics, chemistry and convection calls therefore change cadence
+together. The thresholds, MPAS advection, chemistry solver and gas
+transport operators are unchanged. C6 remains a one-hour result at
+720 s. No single timestep is guaranteed safe on other days or meshes.
+
+### Why the NO tolerance matters
+
+The [dark-box experiment](convective-transport-c8-no.csv) isolates the
+nighttime chemistry in the C6 pilots. `check_cu_dark_no.cpp` uses the
+installed MUSICA mechanism reader and MICM three-stage CPU Rosenbrock
+solver. Both mechanisms start with 1 ppb NO and 2 ppb NO2 at 90 kPa,
+at 280 or 300 K. Ozone starts at 20, 40, 60, 80 or 100 ppb. Chapman/NOx
+also has an O2 mole fraction of 0.2095. Other concentrations and all
+photolysis rates start at zero and the box stays dark for five 720 s
+solves. Only the NO absolute tolerance varies within each sweep. The
+relative tolerance is `1e-6`.
+
+Both boxes reduce to `NO + O3 → NO2 + O2` with O2 implicit in LNOx.
+Write `x` and `y` for NO and O3 in mol/m³. Then `D = y₀ − x₀` stays
+constant and `dx/dt = −k x (D + x)`. For the mechanisms' rate
+`k = 1.084e6 exp(−1370/T)`, the solution is
+`x(t) = x₀ D exp(−k D t) / (y₀ − x₀ exp(−k D t))`.
+
+Each step starts two solves from the same state. The internal solve
+exposes the concentrations before MICM's nonnegative clamp. The public
+solve advances the box. All 600 pairs reached the requested time and
+every public concentration equalled `max(0, raw)`. Raw NO2 remained
+nonnegative. Raw nitrogen changed by at most `2.21e-15` of initial
+nitrogen per step. The sum added when negative NO was reset to zero
+accounts for the observed nitrogen gain within the `1e-12` budget.
+This directly observes the mechanism in the box. The global chemistry
+logs do not expose pre-clamp values.
+
+| NO absolute tolerance (mol/m³) | LNOx max relative N drift | Chapman/NOx max relative N drift | LNOx internal steps | Chapman/NOx internal steps |
+| --- | ---: | ---: | ---: | ---: |
+| 1e-10 | 3.36e-8 | 9.09e-6 | 740 | 506 |
+| 1e-12 | 3.40e-8 | 6.56e-8 | 778 | 707 |
+| 1e-14 | 1.03e-10 | 3.92e-10 | 1,663 | 1,527 |
+| 1e-16 | 3.03e-12 | 2.75e-11 | 3,075 | 2,783 |
+| 1e-18 | 8.45e-14 | 3.03e-13 | 4,513 | 4,058 |
+| 1e-20 | 3.91e-15 | 1.83e-15 | 5,943 | 5,326 |
+
+Each row gives the largest absolute final drift and the total solver
+steps across ten boxes per mechanism. **Keep 1e-18 mol/m³ for these
+qualification runs.** It was the loosest tested value that held both
+mechanisms below `1e-12` in every box. At that setting the largest NO
+error against the analytic solution was `6.58e-8` of initial NO or less.
+There were still five LNOx and six Chapman/NOx steps with negative raw
+NO. The extra solver work and the limited range of states tested argue
+for leaving the distributed YAML files unchanged until a separate
+accuracy and cost study covers their other uses.
+
+### Reproducing C8 on this Mac
+
+The branch used the [C6 models and inputs](#evidence-and-reproduction).
+The global jobs used the original production executable and the staged
+NO tolerance. Diagnostic builds were separate. MPI jobs ran one at a
+time. Lossless compression of the archived histories preserved dimensions,
+attributes and every variable bit. Codex assisted with the C7 and C8
+checks, runs and records. The box diagnostic follows the CPU solver setup
+in the linked MUSICA library and accesses MICM's internal solver for the
+before-clamp comparison. Recheck that interface when upgrading MICM.
+
+| Commit | Contribution |
+| --- | --- |
+| `0e00feb0` | Stage six-hourly output and full-day case pairs |
+| `9df02996` | Compare internal and public MICM solutions with analytic dark titration |
+| `489d765d` | Check per-step budgets, sampled boundaries and band inventories |
+| `fe209093` | Trace the advection clamp, report all invariant failures and check both timesteps |
+| `20de7a33` | Record the 51 resolved NO corrections in the pilot |
+| `7990a5b8` | Subtract gas fields before integrating small paired changes |
+| `240ffdaf` | Publish the budgets, vertical profiles and figure |
+
+The eight accepted runs took place from 03:04:35 to 06:22:27 UTC on
+2026-12-17. An edit to the running shell script interrupted the launch
+sequence after the new Tiedtke Chapman/NOx enabled run had finished
+with exit code zero. The remaining cases ran with the updated launcher.
+The archived model and input hashes, staged files, exit statuses,
+rank logs and complete histories passed the same checks for all cases.
+The two full analyses produced byte-identical reports. The local JSON
+contains the model and input hashes and each case's staged manifest,
+history and rank-zero log hashes. The [budget CSV](convective-transport-c8-budgets.csv)
+covers all 36 case and gas combinations.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Advection trace executable | `91dfd6e98543f7bf666b3a863dc32989af613d46bbe2f132248d5755439dcf55` |
+| `c8-dev/verify/summary.json` | `11f07414cae42b4ee6f59803106ba989af0a78d75977f5778712ff9fffb42af5` |
+| `convective-transport-c8-budgets.csv` | `eaa18e5c0ddc73eb2e4cc5594006612c6726d5e6bf94fae0133ddcdc858b5640` |
+| `convective-transport-c8.csv` | `ec3dc89f2c8a6b601afc795683942091f7dcafda1e5565d968c7b57e0d6dd34c` |
+
+The regression suite passed 133 Python tests, 73 checker scenarios
+and 890 checks in 19 Fortran programs. The shared checker changes
+reproduced the C5 CSV and the C6 CSV and JSON on the archived data.
+
+From the repository root in Bash, recheck the archive and repeat the
+dark-box sweep.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A"
+source "$data/c6-dev/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+inputs="$data/c6-dev/qual/inputs"
+build="$data/c6-dev/model/build"
+model="$build/atmosphere_model"
+archive="$data/c8-dev"
+work=$(mktemp -d "$archive/recheck.XXXXXXXX")
+g++-16 -std=c++23 -O2 "$tests/check_cu_dark_no.cpp" $(pkg-config --cflags --libs musica) -o "$work/dark"
+"$work/dark" micm_configs/lnox_o3.yaml micm_configs/chapman_nox.yaml > "$work/dark.csv"
+cmp "$work/dark.csv" docs/plans/convective-transport-c8-no.csv
+python "$tests/diagnose_cu_clip.py" "$archive/pilot/gf-lnox-on" "$archive/pilot/trace" --csv "$work/clip.csv"
+cmp "$work/clip.csv" docs/plans/convective-transport-c8-clip.csv
+python "$tests/check_cu_day.py" "$inputs" "$archive/day" "$model" \
+    --json "$work/summary.json" --csv "$work/profiles.csv" --budgets "$work/budgets.csv"
+cmp "$work/profiles.csv" docs/plans/convective-transport-c8.csv
+cmp "$work/budgets.csv" docs/plans/convective-transport-c8-budgets.csv
+cmp "$work/summary.json" "$archive/verify/summary.json"
+python "$tests/plot_cu_day.py" "$work/profiles.csv" "$work/redistribution.svg"
+cmp "$work/redistribution.svg" docs/plans/convective-transport-c8.svg
+```
+
+For a fresh qualification with these inputs, allow 15 GiB for uncompressed
+histories and diagnostics. The launcher requires new case directories.
+
+```bash
+"$tests/run_cu_day.sh" "$inputs" "$work/day" "$model" \
+    nt-lnox-on nt-chapman-on gf-lnox-on gf-chapman-on \
+    nt-lnox-off gf-lnox-off nt-chapman-off gf-chapman-off
+python "$tests/check_cu_day.py" "$inputs" "$work/day" "$model" \
+    --json "$work/fresh.json" --csv "$work/fresh.csv" --budgets "$work/fresh-budgets.csv"
+```
+
+To reproduce the failed pilot and its trace, use the original 720 s
+step. `diagnose_cu_clip.py` requires the uncorrected history to fail
+the nitrogen check. It prints that failure and returns success only
+if the separate diagnostic accounts for the discrepancy.
+
+```bash
+"$tests/build_cu_clip_trace.sh" "$build" "$work/clip-build"
+source "$tests/cu_cases.sh"
+case_root="$inputs"
+run_root="$work/pilot"
+mkdir "$run_root"
+for name in gf-lnox-on trace; do
+    exe="$model"
+    if [[ $name == trace ]]; then exe="$work/clip-build/atmosphere_model"; fi
+    stage "$name" suite=convection_permitting chemistry=lnox dt=720 model="$exe" \
+        cu_transport=.true. pbl_transport=.true. budget=.true. conv_interval=none \
+        history=day duration=1_00:00:00 restart_interval=none ranks=8
+    run_model "$name"
+done
+python "$tests/diagnose_cu_clip.py" "$run_root/gf-lnox-on" "$run_root/trace" --csv "$work/fresh-clip.csv"
+```
 
 ## Verification and completion criteria
 

@@ -108,13 +108,22 @@ done
 
 ## Scope of the tests
 
-The [qualification record](plans/convective-transport.md#c6-record)
-includes the reproduction commands, the [per-gas results](plans/convective-transport-c6.csv)
-and the limits on conservation and nonnegativity. To reproduce the tested
-solver settings, copy `lnox_o3.yaml` or `chapman_nox.yaml` and set
+The [one-hour tests](plans/convective-transport.md#c6-record) use
+720 s steps for both suites. For the [24-hour tests](plans/convective-transport.md#c8-record)
+on this global case, use **720 s for new Tiedtke + YSU and 360 s for
+Grell-Freitas + MYNN**. At 720 s the longer Grell-Freitas LNOx pilot
+gained 1.56 kg of NO when the resolved advection code reset negative
+values to zero. PBL and CU budgets still closed. The [day-run
+budgets](plans/convective-transport-c8-budgets.csv) and [vertical
+profiles](plans/convective-transport.md#vertical-redistribution) cover the tested timesteps.
+Recheck conservation on other grids, dates and timesteps.
+
+To reproduce the tested solver settings, copy `lnox_o3.yaml` or
+`chapman_nox.yaml` and set
 `__absolute tolerance` for NO alone to `1e-18` mol/m³. The original
 settings produced measurable nitrogen drift as nighttime NO approached
-zero. For a new mechanism, check the reaction invariants
+zero. The [dark-box experiment](plans/convective-transport.md#why-the-no-tolerance-matters)
+quantifies this solver effect. For a new mechanism, check the reaction invariants
 separately from the PBL and CU budgets. A closed transport budget alone
 cannot detect a change in gas mass inside chemistry.
 
