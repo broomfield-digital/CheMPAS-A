@@ -1,16 +1,15 @@
 ! Model test double for mpas_atmphys_cu_gas (never part of a production build): the realized-increment proof of
-! the convective leg (check_realized_increment.sh), and a capture of new Tiedtke's raw plume exports from a real
+! the convective leg (check_realized_increment.sh), and a capture of raw plume exports from a real
 ! run. build_model.sh --doubles copies it over the production module. The mode comes from the environment variable
 ! CHEMPAS_TEST_CU_GAS at init:
 !   source     q(n,k) += dt*S1*n*(1 + 0.5*cos(k)) [kg/kg/s]
 !   plume      one updraft of dry mass flux M0 on faces 2-10, rooted in layer 1 and detraining all of it in
 !              layer 10, with compensating subsidence (pbl_edmf_column)
-!   capture    enabled but never active (no column is transported): the convection driver stores new Tiedtke's
-!              exports of every column, and at the refreshes listed in CHEMPAS_TEST_CU_CAPTURE (ordinals counted
-!              from 1, comma-separated) each rank appends the raw exports of its columns with ktype /= 0 to
-!              cu_capture.NNNN.bin (NNNN its MPI rank). The file is created empty at init: a run started again
-!              in the same directory, a restart included, replaces the earlier capture, and counts its refresh
-!              ordinals from 1 again.
+!   capture    enabled but never active (no column is transported). At the refreshes listed in
+!              CHEMPAS_TEST_CU_CAPTURE (one-based, comma-separated), each rank appends its exports
+!              to cu_capture.NNNN.bin (new Tiedtke, ktype /= 0) or gf_capture.NNNN.bin (Grell-Freitas,
+!              all owned columns). NNNN is the MPI rank. A run started again in the same directory,
+!              including a restart, replaces the capture and counts its refresh ordinals from 1 again.
 !   otherwise  disabled (the production behaviour before a scheme exports plumes)
 !check_realized_increment.py predicts the realized increments of source and plume independently, applying this leg
 !after the PBL double's. The double stores no operator, so its plume census is zero in every mode.
@@ -19,7 +18,10 @@
 !
 !Capture file: unformatted stream, big-endian (the build's -fconvert). For each listed refresh, a header
 !   int32 ordinal, nz, ncolumns;  real64 time (model time of the convection call [s])
-!then, for each of the ncolumns columns with ktype /= 0, in the order the driver stored them:
+!For Grell-Freitas (gf_capture.NNNN.bin), each owned column, including inactive ones:
+!   int32 iCell, activity (deep = 1, shallow = 2, both = 3), then real64 arrays as for new Tiedtke below,
+!   with flux(3), detrainment(3), water(3), qv, m_d (nz values per field), then p (nz+1).
+!For new Tiedtke, each column with ktype /= 0, in the order the driver stored them:
 !   int32 iCell (the rank's local cell index), ktype (1 deep, 2 shallow, 3 mid-level);
 !   real64 mfu, mfd, detru, detrd, qtu, qtd, qv, m_d (nz values each, k = 1 at the ground), then p (nz+1 values).
 !mfu..qv are the arrays the convection driver hands to cu_gas_cache_store_ntiedtke_column: new Tiedtke's exports
@@ -33,7 +35,7 @@
  use,intrinsic:: iso_fortran_env,only: int32,real64
  use mpas_kind_types,only: RKIND,StrKIND
  use mpas_derived_types,only: block_type
- use mpas_pool_routines,only: mpas_pool_get_dimension
+ use mpas_pool_routines,only: mpas_pool_get_dimension,mpas_pool_get_config
  use mpas_log,only: mpas_log_write
  use mpas_atmphys_pbl_edmf,only: pbl_edmf_column
  use mpas_atmphys_utilities,only: physics_error_fatal
@@ -43,7 +45,7 @@
  public:: cu_gas_init,cu_gas_enabled,cu_gas_active,cu_gas_apply,cu_gas_finalize,cu_gas_begin_step, &
          cu_gas_refresh_time,cu_gas_census
 !the routines the physics drivers call (they act only in mode capture):
- public:: cu_gas_cache_store_ntiedtke_column,cu_gas_cache_refreshed
+ public:: cu_gas_cache_store_ntiedtke_column,cu_gas_cache_store_gf_column,cu_gas_cache_refreshed
 !no-op stand-ins for three more production routines (the double applies its own known operator); it has no
 !cu_gas_capability, cu_gas_ntiedtke_plumes or cu_gas_cache_complete:
  public:: cu_gas_operator,cu_gas_cache_setup,cu_gas_cache_store_column
@@ -62,7 +64,7 @@
  integer,save:: nz_capture = 0
  integer,save:: nbuf = 0
  integer(kind=int32),dimension(:,:),allocatable,save:: ibuf   ! (2,nCellsSolve) iCell, ktype
- real(kind=real64),dimension(:,:,:),allocatable,save:: vbuf   ! (nz,8,nCellsSolve) mfu, mfd, ..., qv, m_d
+ real(kind=real64),dimension(:,:,:),allocatable,save:: vbuf   ! (nz,8 or 11,nCellsSolve)
  real(kind=real64),dimension(:,:),allocatable,save:: pbuf     ! (nz+1,nCellsSolve) interface pressure
 
  contains
@@ -95,6 +97,8 @@
  type(block_type),intent(in):: block
  character(len=StrKIND):: value
  integer,pointer:: nVertLevels,nCellsSolve
+ character(len=StrKIND),pointer:: scheme
+ logical:: gf
  integer:: i,n,status,unit
 
  value = ''
@@ -118,11 +122,13 @@
  call mpas_pool_get_dimension(block%dimensions,'nVertLevels',nVertLevels)
  call mpas_pool_get_dimension(block%dimensions,'nCellsSolve',nCellsSolve)
  nz_capture = nVertLevels
- allocate(ibuf(2,nCellsSolve),vbuf(nVertLevels,8,nCellsSolve),pbuf(nVertLevels+1,nCellsSolve))
+ call mpas_pool_get_config(block%configs,'config_convection_scheme',scheme)
+ gf = scheme == 'cu_grell_freitas'
+ allocate(ibuf(2,nCellsSolve),vbuf(nVertLevels,merge(11,8,gf),nCellsSolve),pbuf(nVertLevels+1,nCellsSolve))
  nbuf = 0
  refreshes = 0
 
- write(capture_file,'(a,i4.4,a)') 'cu_capture.',block%domain%dminfo%my_proc_id,'.bin'
+ write(capture_file,'(a,i4.4,a)') merge('gf_capture.','cu_capture.',gf),block%domain%dminfo%my_proc_id,'.bin'
 !status='replace': a capture left in this directory by an earlier run, or by the run being restarted, is lost
  open(newunit=unit,file=trim(capture_file),access='stream',form='unformatted',status='replace',action='write', &
       iostat=status)
@@ -203,6 +209,30 @@
  vbuf(:,8,n) = real(rho_p(iCell,kts:kte,jts)/(1._RKIND+qv_p(iCell,kts:kte,jts))*dz_p(iCell,kts:kte,jts),real64)
  pbuf(:,n)   = real(pres2_hyd_p(iCell,kts:kte+1,jts),real64)
  end subroutine cu_gas_cache_store_ntiedtke_column
+
+ subroutine cu_gas_cache_store_gf_column(iCell,flux,detrainment,water,qv,ok)
+ use mpas_atmphys_vars,only: rho_p,dz_p,pres2_hyd_p,jts,kts,kte
+ integer,intent(in):: iCell
+ real(kind=RKIND),intent(in):: flux(:,:),detrainment(:,:),water(:,:),qv(:)
+ logical,intent(out):: ok
+ integer:: n
+
+ ok = .true.
+ if(mode /= MODE_CAPTURE) return
+ if(.not.any(capture_at == refreshes+1)) return
+ n = nbuf + 1
+ if(n > size(ibuf,2) .or. size(vbuf,2) /= 11 .or. size(qv) /= nz_capture) &
+    call physics_error_fatal('[transport-test] invalid Grell-Freitas capture dimensions')
+ nbuf = n
+ ibuf(1,n) = iCell
+ ibuf(2,n) = merge(1,0,any(flux(:,1) > 0)) + merge(2,0,any(flux(:,2) > 0))
+ vbuf(:,1:3,n) = flux
+ vbuf(:,4:6,n) = detrainment
+ vbuf(:,7:9,n) = water
+ vbuf(:,10,n) = qv
+ vbuf(:,11,n) = rho_p(iCell,kts:kte,jts)/(1._RKIND+qv)*dz_p(iCell,kts:kte,jts)
+ pbuf(:,n) = pres2_hyd_p(iCell,kts:kte+1,jts)
+ end subroutine cu_gas_cache_store_gf_column
 
  subroutine cu_gas_cache_refreshed(time_s,interval_s)
 !capture: count this refresh and, when it is listed, append its header and buffered columns to the rank's file.

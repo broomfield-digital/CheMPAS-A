@@ -13,7 +13,7 @@
 
  implicit none
  private
- public:: pbl_gas_init,pbl_gas_enabled,pbl_gas_active,pbl_gas_apply,pbl_gas_finalize
+ public:: pbl_gas_init,pbl_gas_mynn_census,pbl_gas_enabled,pbl_gas_active,pbl_gas_apply,pbl_gas_finalize
 !the rest of the production interface used by the PBL and physics drivers and transport assembly, as
 !no-ops (the double applies its own known operator, whatever the PBL scheme stores):
  public:: pbl_gas_cache_store_moist_column,pbl_gas_cache_store_mynn_column,pbl_gas_cache_store_mynn_plumes, &
@@ -26,6 +26,11 @@
  integer,save:: mode = MODE_OFF
 
  contains
+
+ subroutine pbl_gas_mynn_census(counts)
+ integer,intent(out):: counts(2)
+ counts = 0
+ end subroutine pbl_gas_mynn_census
 
  subroutine pbl_gas_init(block,nTransport)
  type(block_type),intent(in):: block
@@ -94,11 +99,12 @@
  ok = .true.
  end subroutine pbl_gas_cache_store_mynn_column
 
- subroutine pbl_gas_cache_store_mynn_plumes(iCell,aw_up,ent_up,rho,qv,dz,ok,aw_dn,ent_dn)
+ subroutine pbl_gas_cache_store_mynn_plumes(iCell,aw_up,ent_up,rho,qv,dz,ok,aw_dn,ent_dn,hfx,qfx)
  integer,intent(in):: iCell
  real(kind=RKIND),intent(in),dimension(:,:):: aw_up,ent_up
  real(kind=RKIND),intent(in),dimension(:):: rho,qv,dz
  logical,intent(out):: ok
+ real(kind=RKIND),intent(in),optional:: hfx,qfx
  real(kind=RKIND),intent(in),dimension(:,:),optional:: aw_dn,ent_dn
  ok = .true.
  end subroutine pbl_gas_cache_store_mynn_plumes

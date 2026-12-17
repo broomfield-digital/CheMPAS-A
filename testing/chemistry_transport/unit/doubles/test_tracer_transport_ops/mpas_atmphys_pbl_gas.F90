@@ -6,11 +6,21 @@
 
  implicit none
  private
- public:: pbl_gas_init,pbl_gas_enabled,pbl_gas_active,pbl_gas_apply,pbl_gas_finalize, &
+ public:: pbl_gas_init,pbl_gas_mynn_census,pbl_gas_mynn_updrafts, &
+         pbl_gas_enabled,pbl_gas_active,pbl_gas_apply,pbl_gas_finalize, &
          pbl_gas_begin_step,pbl_gas_refresh_time,pbl_double_active
  logical,save:: pbl_double_active = .true.  ! .false.: no column is active (an all-inactive rank)
 
  contains
+
+ logical function pbl_gas_mynn_updrafts()
+ pbl_gas_mynn_updrafts = .false.
+ end function pbl_gas_mynn_updrafts
+
+ subroutine pbl_gas_mynn_census(counts)
+ integer,intent(out):: counts(2)
+ counts = 0
+ end subroutine pbl_gas_mynn_census
 
  subroutine pbl_gas_init(block,nTransport)
  type(block_type),intent(in):: block

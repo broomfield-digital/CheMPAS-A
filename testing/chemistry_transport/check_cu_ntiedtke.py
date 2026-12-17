@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks of the qualification of convective MICM gas transport with new Tiedtke on the 120-km case.
+"""Checks of the qualification of convective MICM gas transport on the 120-km case.
 
-Called by check_cu_ntiedtke.sh (#41). The run, pair and gate commands print PASS or FAIL lines, write their
+Called by check_cu_ntiedtke.sh and check_cu_gf.sh (#41). The run, pair and gate commands print PASS or FAIL lines, write their
 checks and numbers to --json, and exit 0 when every check passed and 1 otherwise. An existing JSON is never
 overwritten: the command then exits 2 before reading the run.
 
@@ -15,7 +15,7 @@ overwritten: the command then exits 2 before reading the run.
         (MPAS does that, and carries on, when a record names an option the model lacks), the resolved
         schemes, and DT_CU (default 720 s: the convection interval 'none');
       - 3600*H/720 time steps from 2024-10-15_00:00:00, and as many convection calls ("L_CONV = T" lines and
-        the cu_ntiedtke timer);
+        the selected convection timer);
       - the line "nMicmTransport = 3; PBL gas transport enabled = P; convective gas transport enabled = C",
         and "resolved scheme = S, enabled = T, supported = T" for each enabled process;
       - history.nc with a record every hour from the start to the end, and the restart file at the end, each
@@ -29,7 +29,8 @@ overwritten: the command then exits 2 before reading the run.
         default interval) and active columns on every line; and per gas the accumulated residual, the sum
         of |rel| over the run, at most 1e-8: an upper bound of the net relative mass change the process
         made over the run. For CU also the census: one line per step, refresh = t on each, deep, shallow
-        and mid-level columns each counted, and no closure.
+        and mid-level columns each counted for Tiedtke, or the four deep/shallow combinations for
+        Grell-Freitas, and no closure.
   pair ON_DIR OFF_DIR --case NAME [--label NAME] [--all-fields] [--equal-gas GAS]... [--differ-gas GAS]...
        --json OUT
       history.nc and the restart file of the two runs have the same variables, and every variable but the
@@ -70,14 +71,13 @@ from netCDF4 import Dataset
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_transport_budget as ctb  # noqa: E402
+from cu_qualification_report import DIFFER_MIN_REL, NOT_MADE, cmd_summary, render_markdown, summarize  # noqa: E402
 from check_budget import FULL_RUN_RESID, MASS_RESID_PER_CALL, UNIFORM_ATOL, UNIFORM_RTOL  # noqa: E402
 
 GASES = ("qNO", "qNO2", "qO3")
 NGASES = len(GASES)
 START = datetime(2024, 10, 15)
 DT = 720.0                               # config_dt [s]
-NOT_MADE = "not-made"                    # ledger status of a check that was not made
-DIFFER_MIN_REL = 1e-3                    # transport changes qNO and qO3 by more than this, somewhere
 FLOOR_ATOL, FLOOR_RTOL = 1e-20, 1e-12    # nonnegativity floor, as check_budget.nonnegative
 HISTORY_FIELDS = ("xtime", "qv", *GASES, "rainc", "rainnc", "theta", "rho")
 RESTART_FIELDS = ("xtime", *GASES, "indexToCellID", "latCell", "lonCell", "zgrid")
@@ -88,7 +88,10 @@ RESOLVED = re.compile(r"\[transport\] (PBL|CU): resolved scheme = (\S+), enabled
 FALLBACK = re.compile(r"Encountered an issue while attempting to read namelist record (\S+)")
 STEP = re.compile(r"^\s*Begin timestep (\S+)", re.M)
 LCONV = re.compile(r"time to run the convection scheme L_CONV\s*=\s*T")
-TIMER = re.compile(r"^\s*\d+\s+cu_ntiedtke\s+\S+\s+(\d+)\s", re.M)
+GF = "cu_grell_freitas"
+TIMERS = {GF: "Grell-Freitas", "cu_ntiedtke": "cu_ntiedtke"}
+MYNN_CENSUS = re.compile(r"\[transport\] MYNN t=(\S+) updraft=(\d+) reversed=(\d+)")
+MYNN_OPERATOR = "[transport] PBL: MYNN gas operator = local diffusion (exch_h) + updraft EDMF (8 plumes)"
 DT_CU = re.compile(r"^\s*DT_CU\s*=\s*(\S+)", re.M)
 MAPPED = re.compile(r"\[MUSICA\] transport: (\S+) -> scalars\((\d+)\)")
 
@@ -141,7 +144,7 @@ def counted(pattern, text):
 
 def wall_time(case_dir):
     path = case_dir / "run-time.txt"
-    m = re.search(r"Elapsed \(wall clock\) time \(h:mm:ss or m:ss\): (\S+)", path.read_text()) \
+    m = re.search(r"(?m)^(?:\s*Elapsed \(wall clock\) time \(h:mm:ss or m:ss\): |real\s+)(\S+)", path.read_text()) \
         if path.is_file() else None
     return m.group(1) if m else None
 
@@ -325,12 +328,30 @@ def check_outputs(r, case_dir, args, steps):
         r.metrics.update(history_records=found, restart=restart.name, gases=gases)
 
 
-def check_budget_lines(r, text, process, steps):
+def gf_populations(r, census, rows):
+    """Deep and shallow overlap. Active counts are the union, once per column and gas."""
+    populations = []
+    for c in census:
+        counts = {row["columns"] for row in rows if abs(row["t"] - c["t"]) <= ctb.TIME_TOL}
+        active = next(iter(counts)) if len(counts) == 1 else -1
+        deep, shallow = c["deep"], c["shallow"]
+        populations.append(dict(deep_only=active - shallow, shallow_only=active - deep,
+                                both=deep + shallow - active, inactive=c["columns"] - active))
+        r.check(c["columns"] == 40962 and c["midlevel"] == 0 and min(populations[-1].values()) >= 0,
+                f"GF census at t={c['t']:g} covers all 40962 columns consistently across gases")
+    r.check(populations and all(any(row[key] > 0 for row in populations) for key in populations[0]),
+            "GF census includes deep-only, shallow-only, combined and inactive columns")
+    return populations
+
+
+def check_budget_lines(r, text, process, steps, gf):
     """The per-step budget of one process and, for CU, the plume census (see the module docstring)."""
     argv = ["-", "--process", process, "--expect-gases", str(NGASES), "--expect-steps", str(steps),
             "--dt", repr(DT), "--max-rel", repr(MASS_RESID_PER_CALL), "--max-residual", repr(MASS_RESID_PER_CALL)]
     if process == "CU":
-        argv += ["--expect-types", "--max-closed", "0"]
+        argv += ["--max-closed", "0"]
+        if not gf:
+            argv += ["--expect-types"]
     census = ctb.parse_census(text)
     all_rows = ctb.parse(text)
     rows = [row for row in all_rows if row["process"] == process]
@@ -338,7 +359,7 @@ def check_budget_lines(r, text, process, steps):
     r.check(not failures, f"{process} budget (check_transport_budget.py): {summary['lines']} lines over "
                           f"{summary['steps']} steps, each of the {NGASES} gases once per step, dt = {DT:g} s, "
                           f"|rel| and column residual <= {MASS_RESID_PER_CALL:g} on each line"
-                          + (", deep, shallow and mid-level columns counted, no closure" if process == "CU" else "")
+                          + (", no closure" if process == "CU" else "")
                           + f" ({'; '.join(failures[:3]) if failures else 'no failure'})")
     times = sorted({row["t"] for row in rows})
     expected = [k * DT for k in range(steps)]
@@ -368,6 +389,8 @@ def check_budget_lines(r, text, process, steps):
         r.check(census and not stale, f"CU census: every line's operator refreshed at the step itself "
                                       f"({len(stale)} of {len(census)} lines differ)")
         budget["census"] = census
+        if gf:
+            budget["populations"] = gf_populations(r, census, rows)
     r.metrics.setdefault("budgets", {})[process] = budget
 
 
@@ -390,9 +413,19 @@ def cmd_run(args):
     r.check(found == expected, f"{len(found)} time steps, {found[0] if found else '-'} .. {found[-1] if found else '-'} "
                                f"(expected {steps}, {expected[0]} .. {expected[-1]})")
     lconv = len(LCONV.findall(text))
-    calls = counted(TIMER.pattern, text)
+    timer = TIMERS.get(args.convection, args.convection)
+    calls = counted(rf"^\s*\d+\s+{re.escape(timer)}\s+\S+\s+(\d+)\s", text)
+    if args.convection == GF and args.pbl_transport == "T":
+        r.check(any(line.strip() == MYNN_OPERATOR for line in text.splitlines()), "MYNN updraft EDMF operator")
+        if "PBL" in args.budget:
+            mynn = [dict(t=float(t), updraft=int(a), reversed=int(b)) for t, a, b in MYNN_CENSUS.findall(text)]
+            r.check(len(mynn) == steps and all(abs(row["t"] - k*DT) <= ctb.TIME_TOL and row["updraft"] > 0
+                                               and row["updraft"] + row["reversed"] <= 40962
+                                               for k, row in enumerate(mynn)),
+                    "MYNN census on every step with positive updrafts and consistent counts")
+            r.metrics["mynn"] = mynn
     r.check(lconv == steps and calls == steps,
-            f"{steps} convection calls ({lconv} 'L_CONV = T' lines; cu_ntiedtke timer: {calls} calls)")
+            f"{steps} convection calls ({lconv} 'L_CONV = T' lines; {timer} timer: {calls} calls)")
     m = TRANSPORT.search(text)
     line = m.groups() if m else None
     shown = (f"nMicmTransport = {line[0]}; PBL gas transport enabled = {line[1]}; convective gas transport "
@@ -412,7 +445,7 @@ def cmd_run(args):
                      resolved={p: list(v) for p, v in resolved.items()})
     check_outputs(r, d, args, steps)
     for process in args.budget:
-        check_budget_lines(r, text, process, steps)
+        check_budget_lines(r, text, process, steps, args.convection == GF)
     return r
 
 
@@ -496,173 +529,6 @@ def cmd_gate(args):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# summary
-
-PROVENANCE = (("chempas_revision", "Revision of this checkout"), ("source-status", "Tracked and untracked changes"),
-              ("model-sha256.txt", "Model and its SHA-256"), ("model-build-revision", "Revision the model was built from"),
-              ("model-build-source-patch-bytes", "Size of the model build's source.patch [bytes]"),
-              ("src-changes-since-model-build", "Files under src/ and the Makefile changed since that revision"),
-              ("case-root", "Case root"), ("case-inputs-sha256.txt", "Case inputs and their SHA-256"),
-              ("base-run", "Base run for the disabled path"), ("started-utc", "Started (UTC)"),
-              ("finished-utc", "Cases finished (UTC)"))
-
-
-def read_provenance(root):
-    d = root / "provenance"
-    return {p.name: p.read_text().strip() for p in sorted(d.iterdir()) if p.is_file()} if d.is_dir() else {}
-
-
-def summarize(run_root, cases):
-    """Verdict per case from the ledger and the checks' JSON, with the provenance."""
-    root = Path(run_root)
-    ledger_path = root / "checks" / "ledger.tsv"
-    ledger = [line.split("\t") for line in ledger_path.read_text().splitlines() if line.strip()] \
-        if ledger_path.is_file() else []
-    out = {"run_root": str(root), "provenance": read_provenance(root), "cases": {}, "not_made": []}
-    for case in cases:
-        problems, checks = [], {}
-        not_made = [check for c, check, rc in ledger if c == case and rc == NOT_MADE]
-        rows = [(check, int(rc)) for c, check, rc in ledger if c == case and rc != NOT_MADE]
-        if not rows:
-            problems.append("no check ran")
-        out["not_made"] += [f"{case} {check}" for check in not_made]
-        for check, rc in rows:
-            path = root / "checks" / f"{case}.{check}.json"
-            if not path.is_file():
-                problems.append(f"{check}: no result (exit status {rc})")
-                continue
-            report = json.loads(path.read_text())
-            checks[check] = report
-            problems += [f"{check}: {f}" for f in report["failures"]]
-            if rc != 0 and not report["failures"]:
-                problems.append(f"{check}: exit status {rc}")
-        out["cases"][case] = {"verdict": "FAIL" if problems else "PASS", "problems": problems, "checks": checks,
-                              "not_made": not_made}
-    out["verdict"] = "PASS" if cases and all(v["verdict"] == "PASS" for v in out["cases"].values()) else "FAIL"
-    return out
-
-
-def table(header, rows):
-    return ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |",
-            *("| " + " | ".join(str(c) for c in row) + " |" for row in rows), ""]
-
-
-def render_markdown(s):
-    cases = s["cases"]
-    reports = [(case, kind, rep) for case, v in cases.items() for kind, rep in v["checks"].items()]
-    not_made = s.get("not_made", [])
-    lines = ["# Convective gas transport with new Tiedtke on the 120-km case", "",
-             f"Verdict: **{s['verdict']}**"
-             + (f" of the checks made; {len(not_made)} check{'s' if len(not_made) > 1 else ''} NOT MADE "
-                f"({', '.join(not_made)}), neither passed nor failed" if not_made else "")
-             + f". Written by `check_cu_ntiedtke.py summary` from `checks/` in "
-             f"`{s['run_root']}`; every number below is in `summary.json`.", "", "## Provenance", ""]
-    lines += table(("Item", "Value"), [(label, "`" + "`; `".join(s["provenance"][key].splitlines()) + "`")
-                                       for key, label in PROVENANCE if s["provenance"].get(key)])
-    lines += ["## Cases", ""]
-    lines += table(("Case", "Verdict", "Checks passed", "Checks not made", "Wall time"),
-                   [(case, v["verdict"], f"{sum(c['passed'] for rep in v['checks'].values() for c in rep['checks'])}"
-                                         f" of {sum(len(rep['checks']) for rep in v['checks'].values())}",
-                     ", ".join(v.get("not_made", [])) or "none",
-                     next((rep["metrics"].get("wall_time") for rep in v["checks"].values()
-                           if rep["metrics"].get("wall_time")), "-")) for case, v in cases.items()])
-    if not_made:
-        lines += ["## Checks not made", "",
-                  *(f"- {item}: NOT MADE. This check did not run, so nothing was compared; it is neither passed "
-                    f"nor failed." + (" (No BASE_RUN was given: the disabled path was not compared with a run of "
-                                      "the base model.)" if item.endswith(" base-off") else "")
-                    for item in not_made), ""]
-    lines += ["## What each case ran", ""]
-    lines += table(("Case", "Exit status", "Time steps", "Convection calls (L_CONV, timer)", "Transport line",
-                    "Convection, PBL, surface layer", "DT_CU [s]", "Records replaced by defaults"),
-                   [(case, m.get("exit_status"), m.get("time_steps"),
-                     ", ".join(str(x) for x in m["convection_calls"].values()) if "convection_calls" in m else "-",
-                     m.get("transport_line", "-"), ", ".join(str(x) for x in m.get("schemes", {}).values()),
-                     m.get("dt_cu"), ", ".join(m.get("records_replaced", [])) or "none")
-                    for case, kind, rep in reports if rep["kind"] in ("run", "gate") for m in [rep["metrics"]]])
-    budgets = [(case, p, name, g) for case, kind, rep in reports if rep["kind"] == "run"
-               for p, b in rep["metrics"].get("budgets", {}).items() for name, g in b["gases"].items()]
-    if budgets:
-        lines += ["## Budgets", "", "Per line: |rel| = |increment|/before and the largest column relative residual, "
-                  f"each at most {MASS_RESID_PER_CALL:g}; over the run: sum(|rel|), at most {FULL_RUN_RESID:g}.", ""]
-        lines += table(("Case", "Process", "Gas", "Lines", "max abs(rel)", "max column residual", "sum abs(rel)",
-                        "net increment [kg]", "min qmin [kg/kg]"),
-                       [(case, p, name, g["lines"], f"{g['max_abs_rel']:.2e}", f"{g['max_residual']:.2e}",
-                         f"{g['accumulated']:.2e}", f"{g['net_increment_kg']:.2e}", f"{g['min_qmin']:.3e}")
-                        for case, p, name, g in budgets])
-    for case, kind, rep in reports:
-        census = rep["metrics"].get("budgets", {}).get("CU", {}).get("census")
-        if census:
-            lines += [f"## Census of `{case}` (CU, one line per step)", ""]
-            lines += table(("t [s]", "refresh [s]", "columns", "deep", "shallow", "midlevel", "closed"),
-                           [(f"{c['t']:g}", f"{c['refresh']:g}", c["columns"], c["deep"], c["shallow"], c["midlevel"],
-                             c["closed"]) for c in census])
-    gases = [(case, g, v) for case, kind, rep in reports if rep["kind"] == "run"
-             for g, v in rep["metrics"].get("gases", {}).items()]
-    if gases:
-        lines += ["## Gases [kg/kg]", ""]
-        lines += table(("Case", "Gas", "initial min / max", "final min / max", "restart min",
-                        "values below the floor", "nonzero values (zero gas)"),
-                       [(case, g, f"{v['initial_min']:.4e} / {v['initial_max']:.4e}",
-                         f"{v['final_min']:.4e} / {v['final_max']:.4e}", f"{v['restart_min']:.4e}",
-                         v.get("below_floor", "not checked"), v.get("nonzero_per_record_and_restart", "not checked"))
-                        for case, g, v in gases])
-    pairs = [(case, rep["metrics"]) for case, kind, rep in reports if rep["kind"] == "pair"]
-    if pairs:
-        lines += ["## Against another run, variable by variable", ""]
-        lines += table(("Case", "Against", "File", "Compared", "Excluded", "Differing", "In one run only"),
-                       [(case, m["label"], name, f["compared"], ", ".join(f["excluded"]) or "none",
-                         f["differing"] or "none", ", ".join(f["unmatched"]) or "none")
-                        for case, m in pairs for name, f in m["files"].items()])
-        equal = [(case, m["label"], g, e) for case, m in pairs for g, e in m.get("equal", {}).items()]
-        if equal:
-            lines += table(("Case", "Against", "Gas", f"values outside atol {UNIFORM_ATOL:g}, rtol {UNIFORM_RTOL:g}",
-                            "largest abs diff", "largest rel diff"),
-                           [(case, label, g, e["outside"], f"{e['largest_abs']:.3e}", f"{e['largest_rel']:.3e}")
-                            for case, label, g, e in equal])
-        diffs = [(case, m["label"], g, d) for case, m in pairs for g, d in m.get("differences", {}).items()]
-        if diffs:
-            lines += [f"Largest relative difference |on - off|/|off|, over the run and at the last record "
-                      f"(level 1 at the ground; height of the layer's middle above the ground):", ""]
-            lines += table(("Case", "Gas", "Where", "Relative", "Time", "Cell", "Level", "Height [m]", "Lat",
-                            "Lon", "On", "Off", f"values above {DIFFER_MIN_REL:g}", "columns above at the end"),
-                           [(case, g, where, f"{w['relative']:.3e}", w["time"], w["cell"], w["level"],
-                             f"{w['height_m']:.0f}", f"{w['lat']:.2f}", f"{w['lon']:.2f}", f"{w['on']:.4e}",
-                             f"{w['off']:.4e}", f"{d['values_above']} of {d['values']}",
-                             f"{d['columns_above_at_end']} of {d['columns']}")
-                            for case, label, g, d in diffs
-                            for where, w in (("run", d["largest"]), ("last record", d["largest_at_end"]))])
-    gates = [(case, rep["metrics"]) for case, kind, rep in reports if rep["kind"] == "gate"]
-    if gates:
-        lines += ["## Gate cases", ""]
-        lines += table(("Case", "Exit status", "Time steps", "Message found in", "Message"),
-                       [(case, m["exit_status"], m["time_steps"], ", ".join(m["found_in"]) or "none",
-                         f"`{m['message']}`") for case, m in gates])
-    failed = [(case, p) for case, v in cases.items() for p in v["problems"]]
-    lines += ["## Failures", ""] + ([f"- {case}: {p}" for case, p in failed] or ["None."]) + [""]
-    return "\n".join(lines)
-
-
-def cmd_summary(args):
-    root = Path(args.run_root)
-    existing = [p for p in (root / "summary.json", root / "summary.md") if p.exists()]
-    if existing:
-        print(f"{existing[0]} exists; a summary is never overwritten", file=sys.stderr)
-        return 2
-    s = summarize(root, args.cases)
-    (root / "summary.json").write_text(json.dumps(s, indent=1) + "\n")
-    (root / "summary.md").write_text(render_markdown(s))
-    for case, v in s["cases"].items():
-        n = sum(len(rep["checks"]) for rep in v["checks"].values())
-        print(f"{v['verdict']} {case}: {n} checks ({', '.join(v['checks']) or 'none'})")
-        for p in v["problems"]:
-            print(f"    {p}")
-        for check in v["not_made"]:
-            print(f"NOT MADE {case}: {check} (not compared; neither passed nor failed)")
-    print(f"{s['verdict']}: convective gas transport with new Tiedtke on the 120-km case ({root / 'summary.md'})")
-    return 0 if s["verdict"] == "PASS" else 1
-
-
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="command", required=True)
@@ -809,7 +675,7 @@ def _log(hours, pbl="F", cu="T", schemes=("cu_ntiedtke", "bl_ysu", "sf_monin_obu
                     lines.append(line)
             if process == "CU":
                 lines.append(_census_line(t, lambda f: census_edit and census_edit(k, f)))
-    lines.append(f"  4    cu_ntiedtke    1.40287    {steps if timer is None else timer}    0.15870    0.28714")
+    lines.append(f"  4    {TIMERS.get(conv, conv)}    1.40287    {steps if timer is None else timer}    0.15870    0.28714")
     if finished:
         lines += ["    Finished running the atmosphere core", "    Error messages =                     0",
                   "    Critical error messages =            0"]
@@ -880,6 +746,23 @@ def self_test():
         # run: a good case, then each departure
         good = ("--nonnegative", "--budget", "CU")
         expect("run: good case", run_failures(extra=good), None)
+
+        def gf_failures(deep=6, shallow=7, midlevel=0, operator=MYNN_OPERATOR, updraft=12, **kwargs):
+            schemes = (GF, "bl_mynn", "sf_mynn")
+            log = _log(1, pbl="T", schemes=schemes, budget=("PBL", "CU"), **kwargs,
+                       census_edit=lambda k, f: f.update(columns=40962, deep=deep, shallow=shallow, midlevel=midlevel))
+            log += "".join(f" [transport] MYNN t={k*DT} updraft={updraft} reversed=2\n" for k in range(5))
+            d = case(hist=hist, rst=rst, log=log + operator + "\n")
+            return run(run_args(d, *good, "--budget", "PBL", pbl="T", schemes=schemes)).data["failures"]
+
+        expect("GF: all modes", gf_failures(), None)
+        expect("GF: no overlap", gf_failures(deep=3), "combined")
+        expect("GF: excessive shallow count", gf_failures(shallow=11), "consistently")
+        expect("GF: midlevel", gf_failures(midlevel=1), "consistently")
+        expect("GF: different active counts", gf_failures(budget_edit=lambda p, k, g, f: f.update(columns=g + 9)),
+               "consistently")
+        expect("GF: no active MYNN plume", gf_failures(updraft=0), "MYNN census")
+        expect("GF: missing MYNN operator", gf_failures(operator=""), "MYNN updraft")
         expect("run: nonzero exit status", run_failures(rc=1), "exit status")
         expect("run: error log on a rank", run_failures(error_log=True), "error log")
         expect("run: not finished", run_failures(log=_log(1, finished=False)), "finished")

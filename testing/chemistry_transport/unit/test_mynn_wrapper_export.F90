@@ -17,6 +17,8 @@ program test_mynn_wrapper_export
    use mpas_kind_types, only: RKIND, I8KIND
    use unit_assert, only: check, finish
    use mynn_column, only: column_state, column_output, make_column, run_mynn, cloud_top_layer, nz, kme
+   use mpas_atmphys_pbl_gas, only: pbl_gas_cache_setup, pbl_gas_cache_store_mynn_plumes, pbl_gas_mynn_census, &
+                                   pbl_gas_active, pbl_gas_finalize
    use bl_mynn, only: mynn_edmf_nup, mynn_edmf_ndown
 
    implicit none
@@ -29,7 +31,7 @@ program test_mynn_wrapper_export
    integer :: ktop_cloud
    real(RKIND) :: rhoz, flux, worst
    logical :: all_ok
-   integer :: k, c
+   integer :: k, c, counts(2)
 
    call make_column('convective', .true., col)
    allocate(aw(1,kme,1,mynn_edmf_nup), ent(1,kme,1,mynn_edmf_nup))
@@ -68,7 +70,23 @@ program test_mynn_wrapper_export
                                              'export unallocated: every other output is unchanged (bitwise)  ', c == 2))
    end do
 
-   ! downdrafts
+   ! Positive buoyancy from moisture can launch plumes over a cooling surface. The pinned MYNN
+   ! heat limiter then reverses every area. Exercise the real export as well as the gas adapter.
+   col%hfx = -1.0_RKIND
+   col%qfx = 3.0e-4_RKIND
+   call run_mynn(col, 1, 0, 1, delt, out(1), aw_up=aw, ent_up=ent)
+   call run_mynn(col, 1, 0, 1, delt, out(2))
+   call check(same(out(1),out(2)), 'reversed limiter leaves the meteorology bitwise unchanged')
+   call check(any(aw(1,1,1,:) < 0) .and. all(aw(1,1:nz,1,:) <= 0) .and. all(ent(1,1:nz,1,:) == 0), &
+              'the signed heat limiter reverses all updrafts and exports no mixing fractions')
+   call pbl_gas_cache_setup(nz, 1, nup=mynn_edmf_nup)
+   call pbl_gas_cache_store_mynn_plumes(1, aw(1,1:nz,1,:), ent(1,1:nz,1,:), col%rho, col%qv, col%dz, all_ok, &
+                                        hfx=col%hfx, qfx=col%qfx)
+   call pbl_gas_mynn_census(counts)
+   call check(all_ok .and. .not. pbl_gas_active(1) .and. all(counts == [0,1]), 'reversal counted and no gas updraft')
+   call pbl_gas_finalize()
+
+   ! Downdrafts
    call make_column('cloudtop', .true., col)
    ktop_cloud = cloud_top_layer(col)
    call check(ktop_cloud > 3 .and. ktop_cloud < nz - 5 .and. col%rthraten(ktop_cloud) < 0.0_RKIND, &

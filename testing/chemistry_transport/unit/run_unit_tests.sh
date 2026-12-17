@@ -27,6 +27,7 @@ FC=$(opt FC)
 FFLAGS=$(opt FFLAGS)
 CPPFLAGS=$(opt CPPFLAGS)
 CPPINCLUDES=$(opt CPPINCLUDES)
+LDFLAGS=$(opt LDFLAGS)
 LIBS=$(opt LIBS)
 command -v "$FC" > /dev/null || { echo "$FC is not on PATH" >&2; exit 2; }
 # With gfortran, unit tests also run with runtime checks (bounds, unallocated
@@ -69,7 +70,8 @@ support=("$here/unit_assert.F90")
 # Test helpers that use production modules, compiled after the sources.
 late_support=("$here/mynn_column.F90" "$here/ntiedtke_column.F90")
 # Reference code compiled for one test only, after the sources it uses (reference/README.md).
-declare -A test_support=([test_cu_ctracer_reference]="$here/reference/cu_ntiedtke_ctrans.F90")
+declare -A test_support=([test_cu_ctracer_reference]="$here/reference/cu_ntiedtke_ctrans.F90"
+                         [test_cu_gf_export]="$core/physics/physics_wrf/module_cu_gf.mpas.F")
 # Reference column fixtures (columns/make_diffusion_fixtures.py).
 export CHEMPAS_UNIT_COLUMNS=${CHEMPAS_UNIT_COLUMNS:-$here/../columns}
 
@@ -91,10 +93,13 @@ trap 'rm -rf "$work"' EXIT
 nobounds=(bl_mynn_subroutines.F90)
 # These tests give NaN to code that must never compare it, so with gfortran they are built to stop on an
 # invalid floating-point operation, which an ordered comparison with a NaN raises.
-fpe_trap=(test_cu_gas)
+fpe_trap=(test_cu_gas test_cu_gf_column)
 # compile SOURCE TEST: compile one source file for the test TEST
 compile() {
     local src=$1 for_test=$2 flags=$FFLAGS
+    if [[ $src == */module_cu_gf.mpas.F ]]; then
+        flags="$flags -Dmpas"
+    fi
     if [[ " ${nobounds[*]} " == *" $(basename "$src") "* ]] && [[ $FFLAGS == *-fcheck=all* ]]; then
         flags="$FFLAGS -fcheck=all,no-bounds"
     fi
@@ -129,7 +134,7 @@ for name in "${tests[@]}"; do
     objects=(*.o)
     compile "$here/$name.F90" "$name"
     # shellcheck disable=SC2086
-    $FC $FFLAGS -o "$name" "$name.o" "${objects[@]}" \
+    $FC $FFLAGS $LDFLAGS -o "$name" "$name.o" "${objects[@]}" \
         "$framework/libframework.a" "$esmf_time/libesmf_time.a" $LIBS
     if ./"$name"; then
         echo "== $name: PASS"

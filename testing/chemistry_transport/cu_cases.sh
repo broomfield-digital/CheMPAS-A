@@ -20,6 +20,8 @@ stage() {
     #   conv_interval  config_conv_interval                 }
     #   pbl            config_pbl_scheme                    }
     #   sfclayer       config_sfclayer_scheme               }
+    #   closure_deep, closure_shallow  config_gfconv_closure_deep / _shallow (integer)
+    #   mynn_edmf, mynn_edmf_dd       config_mynn_edmf / config_mynn_edmf_dd (integer)
     #   init           initial state (default gas_init.nc); a relative path is taken in case_root
     #   duration       config_run_duration and the restart interval (default 06:00:00)
     #   model          atmosphere_model (default $model)
@@ -31,7 +33,9 @@ stage() {
     python - "$run_root/$1" "$case_root" "${model:-}" "${@:2}" <<'PY'
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 run, case_root, default_model = Path(sys.argv[1]), Path(sys.argv[2]).resolve(), sys.argv[3]
@@ -46,6 +50,9 @@ for arg in sys.argv[4:]:
     options[key] = value
 keys = {'suite', 'pbl_transport', 'cu_transport', 'budget', 'convection', 'conv_interval', 'pbl',
         'sfclayer', 'init', 'duration', 'model'}
+integers = {'closure_deep': 'config_gfconv_closure_deep', 'closure_shallow': 'config_gfconv_closure_shallow',
+            'mynn_edmf': 'config_mynn_edmf', 'mynn_edmf_dd': 'config_mynn_edmf_dd'}
+keys.update(integers)
 unknown = sorted(set(options) - keys)
 if unknown:
     sys.exit(f'stage: unknown keys {unknown}; known keys are {sorted(keys)}')
@@ -70,6 +77,23 @@ if not init.is_file():
 tables = sorted(p for p in model_dir.iterdir() if p.name.endswith('.TBL') or 'DATA' in p.name)
 if not any(p.name == 'RRTMG_LW_DATA.DBL' for p in tables):
     sys.exit(f'stage: no physics tables beside the model in {model_dir}')
+if options.get('suite') == 'convection_permitting':
+    # Thompson reads these unformatted tables at initialization. Generate them once, serially,
+    # with the utility from this build if the model directory does not already supply them.
+    thompson = [f'MP_THOMPSON_{key}_DATA.DBL' for key in ('QRacrQG', 'QRacrQS', 'freezeH2O', 'QIautQS')]
+    if not any((model_dir / name).exists() for name in thompson):
+        directory = run.parent / 'thompson'
+        if not directory.exists():
+            run.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=run.parent) as tmp:
+                output = Path(tmp) / 'tables'
+                output.mkdir()
+                subprocess.run([model_dir / 'build_tables'], cwd=output, check=True)
+                output.rename(directory)
+        tables.extend(directory / name for name in thompson)
+    ready = {p.name for p in tables if p.name in thompson and p.is_file() and p.stat().st_size}
+    if ready != set(thompson):
+        sys.exit(f'stage: incomplete Thompson tables, missing or empty: {sorted(set(thompson) - ready)}')
 partition = case_root / 'x1.40962.graph.info.part.8'
 if not partition.is_file():
     sys.exit(f'stage: no partition file: {partition}')
@@ -95,6 +119,9 @@ optional = [('convection', 'config_convection_scheme', True), ('conv_interval', 
 for key, name, quoted in optional:
     if key in options:
         physics.append((name, f"'{options[key]}'" if quoted else options[key]))
+for key, name in integers.items():
+    if key in options:
+        physics.append((name, str(int(options[key]))))
 
 groups = [
     ('nhyd_model', [
@@ -117,7 +144,9 @@ groups = [
         ('config_xnutr', '0.2'),
     ]),
     ('limited_area', [('config_apply_lbcs', 'false')]),
-    ('io', [('config_pio_num_iotasks', '0'), ('config_pio_stride', '1')]),
+    # With MPICH/PIO on macOS, multiple writers can stall at the first history record.
+    # Use the same single writer for the base and test models, keeping eight compute ranks.
+    ('io', [('config_pio_num_iotasks', '1' if sys.platform == 'darwin' else '0'), ('config_pio_stride', '1')]),
     ('decomposition', [('config_block_decomp_file_prefix', "'x1.40962.graph.info.part.'")]),
     ('restart', [('config_do_restart', 'false')]),
     ('printout', [
@@ -214,7 +243,8 @@ PY
 run_model() {
     # run_model CASE: runs run_root/CASE on eight ranks and returns the model's exit status;
     # run-time.txt records the wall-clock time. The caller's shell options are left as they are.
-    local case_dir=$run_root/$1 rc=0
-    (cd "$case_dir" && /usr/bin/time -v -o run-time.txt mpiexec -n 8 ./atmosphere_model > run.out 2>&1) || rc=$?
+    local case_dir=$run_root/$1 rc=0 timing=-v
+    if [[ $OSTYPE == darwin* ]]; then timing=-p; fi
+    (cd "$case_dir" && /usr/bin/time "$timing" -o run-time.txt mpiexec -n 8 ./atmosphere_model > run.out 2>&1) || rc=$?
     return $rc
 }

@@ -16,7 +16,7 @@ program test_pbl_gas
    character(len=StrKIND) :: reason
    real(kind=RKIND) :: kzq(nz), m_d(nz), dz(nz), G(nz+1), q(2,nz), q_ref(2,nz), q0(2,nz), rho(nz), qv(nz)
    real(kind=RKIND) :: aw(nz,2), ent(nz,2), Mu(nz+1,2), Eu(nz,2), awd(nz,1), entd(nz,1), Nd(nz+1,1), Ed(nz,1)
-   integer :: nsub
+   integer :: nsub, census(2)
 
    ! Capability gate (sketch §6.2; any PBL interval since P5). With convection off the convective option
    ! (cu_transport) does not matter.
@@ -46,7 +46,7 @@ program test_pbl_gas
    call check(supported, 'one thread is supported')
 
    ! The pairing rule (#41): with parameterized convection active, PBL gas transport is supported only for YSU
-   ! with new Tiedtke, and only with convective gas transport on. An unqualified pair is named before the
+   ! with new Tiedtke or MYNN EDMF with Grell-Freitas, with convective gas transport on. Check the pair before the
    ! convective option, which would not make it supported.
    call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_ntiedtke', .true., 1, supported, reason)
    call check(supported .and. len_trim(reason) == 0, 'YSU with new Tiedtke and convective gas transport on is supported')
@@ -66,8 +66,14 @@ program test_pbl_gas
    call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
               'YSU with Grell-Freitas is rejected: the pair is not qualified')
    call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_grell_freitas', .true., 1, supported, reason)
-   call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
-              'MYNN with Grell-Freitas (the convection_permitting suite) is rejected: the pair is not qualified')
+   call check(supported .and. len_trim(reason) == 0, 'MYNN EDMF with Grell-Freitas is supported')
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_grell_freitas', .false., 1, supported, reason)
+   call check(.not. supported .and. index(reason, 'config_micm_convective_transport') > 0, &
+              'MYNN with Grell-Freitas needs convective gas transport')
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_grell_freitas', .true., 1, supported, reason, 0, 0)
+   call check(.not. supported .and. index(reason, 'config_mynn_edmf') > 0, 'MYNN with Grell-Freitas needs EDMF')
+   call pbl_gas_capability('bl_mynn', 'sf_mynn', 'none', 'cu_grell_freitas', .true., 1, supported, reason, 1, 1)
+   call check(.not. supported .and. index(reason, 'config_mynn_edmf_dd') > 0, 'reject unqualified MYNN downdrafts')
    call pbl_gas_capability('bl_ysu', 'sf_monin_obukhov', 'none', 'cu_tiedtke', .true., 1, supported, reason)
    call check(.not. supported .and. index(reason, 'bl_ysu with cu_ntiedtke') > 0, &
               'YSU with Tiedtke convection is rejected: the pair is not qualified')
@@ -167,7 +173,24 @@ program test_pbl_gas
    call check(all(transfer(q, [0_I8KIND]) == transfer(q_ref, [0_I8KIND])), &
               'MYNN apply is local diffusion, then the updraft plumes, with the dry density (bitwise)')
    call check(any(q(1,:) /= q0(1,:)) .and. all(q(2,:) == 0.0_RKIND), 'the plumes act; a zero gas stays zero')
+   call pbl_gas_mynn_census(census)
+   call check(all(census == [2,0]), 'both updraft columns counted')
+   call pbl_gas_cache_store_mynn_column(2, kzq, rho, qv, dz, ok)
+   call pbl_gas_cache_store_mynn_plumes(2, -aw, 0*ent, rho, qv, dz, ok, hfx=-1._RKIND, qfx=1.e-4_RKIND)
+   call pbl_gas_mynn_census(census)
+   call check(ok .and. all(census == [1,1]) .and. pbl_gas_active(2), 'reversed limiter keeps the diffusion active')
+   q = q0
+   call pbl_gas_apply(2, 30.0_RKIND, rho/(1.0_RKIND+qv)*dz, q)
+   q_ref = q0
+   call pbl_diffuse_column(30.0_RKIND, rho/(1.0_RKIND+qv)*dz, G, q_ref)
+   call check(all(q == q_ref), 'no gas updraft in a reversed column')
+   call pbl_gas_cache_store_mynn_plumes(2, -aw, 0*ent, rho, qv, dz, ok, hfx=1._RKIND, qfx=1.e-4_RKIND)
+   call check(.not.ok, 'negative areas with positive sensible heating rejected')
+   call pbl_gas_cache_store_mynn_plumes(2, -aw, ent, rho, qv, dz, ok, hfx=-1._RKIND, qfx=1.e-4_RKIND)
+   call check(.not.ok, 'reversal with nonzero mixing fractions rejected')
    aw(2,1) = -1.0_RKIND
+   call pbl_gas_cache_store_mynn_plumes(2, aw, 0*ent, rho, qv, dz, ok, hfx=-1._RKIND, qfx=1.e-4_RKIND)
+   call check(.not.ok, 'mixed signs under surface cooling rejected')
    call pbl_gas_cache_store_mynn_plumes(2, aw, ent, rho, qv, dz, ok)
    call check(.not. ok .and. .not. pbl_gas_active(2), 'a column with invalid plumes is reported and left inactive')
    aw(2,1) = 0.012_RKIND

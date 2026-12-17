@@ -73,21 +73,15 @@ sha256sum "$inputs/gfs/2024101500/gfs.t00z.pgrb2.0p25.f000" "$inputs/mesh/x1.409
 cat > "$prov/sources/README" <<EOF
 Source records for the inputs of this case, copied from $gocart.
 
-That tree records no download URL and no checksum for these inputs: it holds
-no README, manifest or download script for them. What it does record:
+The download log records the available source information. Some older trees
+only record successful downloads. Use the file hashes to identify the inputs.
 
-- download_inputs.log (from logs/): one line per download, "gfs ok" for the
-  GFS analysis, without a URL.
-- ungrib.namelist.wps, ungrib.Vtable, ungrib.stdout (from
-  inputs/gfs/2024101500/ungrib/): GFS:2024-10-15_00 is ungrib's output for
-  gfs.t00z.pgrb2.0p25.f000 (GRIBFILE.AAA) at 2024-10-15_00:00:00. The
-  Vtable's comment names the NCEP NOMADS directory pattern for GFS files in
-  general; it is not a record of where this file was downloaded.
-- upstream-files-sha256.txt: the SHA-256 of that GRIB file and of the mesh
-  archives x1.40962.tar.gz and x1.40962_static.tar.gz that sit beside the
-  mesh files, whose origin is not recorded either.
-- full_120km.namelist.init_atmosphere: the earlier run's namelist, from which
-  this case takes its vertical-grid settings.
+- download_inputs.log is copied from logs/.
+- ungrib.namelist.wps, ungrib.Vtable and ungrib.ungrib.stdout document the
+  conversion of gfs.t00z.pgrb2.0p25.f000 to GFS:2024-10-15_00 by WPS.
+- upstream-files-sha256.txt records the hashes of the GRIB file and the
+  x1.40962.tar.gz and x1.40962_static.tar.gz mesh archives.
+- full_120km.namelist.init_atmosphere supplies the vertical grid settings.
 EOF
 
 echo "== init_atmosphere_model (config_init_case = 7)"

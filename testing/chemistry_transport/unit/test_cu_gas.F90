@@ -33,7 +33,7 @@
 !     NaN export, stored as invalid and inactive, and counted by the next census as stored columns with no
 !     convection type and no closure (the export too short for the cache has a closure the adapter made).
 !   - cu_gas_capability: convection off is supported at any interval and thread count; new Tiedtke is supported
-!     at the default interval with one thread; Grell-Freitas is not qualified yet; any other scheme has no
+!     at the default interval with one thread, as is Grell-Freitas with its default closures; any other scheme has no
 !     adapter; an active scheme at a nondefault interval or with two threads is rejected, the scheme named
 !     before the interval and the interval before the threads. Without initialization transport is not enabled.
 program test_cu_gas
@@ -765,8 +765,15 @@ program test_cu_gas
    call capability('cu_ntiedtke', 'none', 1)
    call check(supported .and. len_trim(reason) == 0, 'new Tiedtke at the default interval, one thread, is supported')
    call capability('cu_grell_freitas', 'none', 1)
-   call check(.not. supported .and. index(reason, 'not qualified yet for this convection scheme') > 0, &
-              'Grell-Freitas is rejected: not qualified yet')
+   call check(supported .and. len_trim(reason) == 0, 'Grell-Freitas supports the default closures')
+   call cu_gas_capability('cu_grell_freitas', 'none', 1, supported, reason, 0, 8)
+   call check(supported, 'Grell-Freitas supports deep 0, shallow 8')
+   call cu_gas_capability('cu_grell_freitas', 'none', 1, supported, reason, 1, 8)
+   call check(.not. supported .and. index(reason, 'closure_deep') > 0, 'reject a different deep closure')
+   call cu_gas_capability('cu_grell_freitas', 'none', 1, supported, reason, 0, 0)
+   call check(.not. supported .and. index(reason, 'closure_shallow') > 0, 'reject a different shallow closure')
+   call capability('cu_grell_freitas', 'none', 2)
+   call check(.not. supported .and. index(reason, 'OpenMP') > 0, 'Grell-Freitas with two threads is rejected')
    call capability('cu_kain_fritsch', 'none', 1)
    call check(.not. supported .and. index(reason, 'no MICM gas adapter for this convection scheme') > 0, &
               'Kain-Fritsch is rejected: no adapter')
@@ -785,9 +792,8 @@ program test_cu_gas
    call check(.not. supported .and. index(reason, 'config_conv_interval') > 0 .and. index(reason, 'OpenMP') == 0, &
               'new Tiedtke at a nondefault interval with two threads: the interval is named first')
    call capability('cu_grell_freitas', '00:30:00', 2)
-   call check(.not. supported .and. index(reason, 'not qualified yet for this convection scheme') > 0 .and. &
-              index(reason, 'config_conv_interval') == 0 .and. index(reason, 'OpenMP') == 0, &
-              'Grell-Freitas at a nondefault interval with two threads: the scheme is named first')
+   call check(.not. supported .and. index(reason, 'config_conv_interval') > 0 .and. index(reason, 'OpenMP') == 0, &
+              'Grell-Freitas at a nondefault interval with two threads: the interval is named first')
    call capability('off', '00:30:00', 2)
    call check(supported .and. len_trim(reason) == 0, 'convection off at a nondefault interval with two threads is supported')
 
