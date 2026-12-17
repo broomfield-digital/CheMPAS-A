@@ -53,8 +53,13 @@ def check_invariants(r, kind, boundary, before, after):
         r.check(drift <= cu.MASS_RESID_PER_CALL, f"{boundary} {label} maximum relative change {drift:.3e}")
 
 
-def check_operators(r, kind, history, rows):
-    """Rows are keyed by (process, gas) and already validated in timestep order."""
+def check_operators(r, kind, history, rows, stride=1):
+    """Check every transport step and both sides of each saved history.
+
+    At stride > 1, no intermediate history exists to separate resolved
+    transport from chemistry. Only the first solve and final resolved step
+    in each output interval admit direct comparisons to saved fields.
+    """
     def values(process, key):
         return {g: np.array([row[key] for row in rows[process, g]]) for g in GASES[kind]}
 
@@ -64,26 +69,32 @@ def check_operators(r, kind, history, rows):
     post_pbl = values("PBL", "after")
     cu_increment = values("CU", "increment")
     post_cu = {g: post_pbl[g] + cu_increment[g] for g in post_pbl}
-    check_invariants(r, kind, "chemistry", initial, post_chem)
+    first = {g: v[::stride] for g, v in post_chem.items()}
+    last = {g: v[stride - 1::stride] for g, v in post_cu.items()}
+    check_invariants(r, kind, "chemistry", initial, first)
+    if stride > 1:
+        check_invariants(r, kind, "all_post_chemistry", {g: v[0] for g, v in history.items()}, post_chem)
+        check_invariants(r, kind, "resolved_and_chemistry", {g: v[:-1] for g, v in post_cu.items()},
+                         {g: v[1:] for g, v in post_chem.items()})
     check_invariants(r, kind, "PBL", post_chem, post_pbl)
     check_invariants(r, kind, "CU_active", values("CU", "before"), values("CU", "after"))
     check_invariants(r, kind, "CU_domain", post_pbl, post_cu)
-    check_invariants(r, kind, "resolved", post_cu, final)
+    check_invariants(r, kind, "resolved", last, final)
     for g in GASES[kind]:
-        change = post_chem[g] - initial[g]
-        drift = max_relative(post_cu[g], final[g])
+        change = first[g] - initial[g]
+        drift = max_relative(last[g], final[g])
         r.metrics["gases"][g].update(chemistry_kg=change.tolist(), resolved_max_rel=drift)
         r.check(drift <= cu.MASS_RESID_PER_CALL, f"{g} post-CU to next history maximum relative change {drift:.3e}")
-    r.check(np.any(np.abs(post_chem["qNO"] - initial["qNO"]) > 1e-3 * initial["qNO"]),
+    r.check(np.any(np.abs(first["qNO"] - initial["qNO"]) > 1e-3 * initial["qNO"]),
             "chemistry changes domain NO by more than 0.1% on at least one step")
 
 
-def checked_rows(r, text, kind, mapping):
+def checked_rows(r, text, kind, mapping, steps=STEPS):
     """Guard the identity, coverage and order of every mass used for chemistry accounting."""
     parsed = budget.parse(text)
     gases = GASES[kind]
-    expected_times = [i * cu.DT for i in range(STEPS)]
-    if not r.check(len(parsed) == text.count("[transport] budget ") == 2 * STEPS * len(gases),
+    expected_times = [i * cu.DT for i in range(steps)]
+    if not r.check(len(parsed) == text.count("[transport] budget ") == 2 * steps * len(gases),
                    "all expected budget records parsed"):
         return {}
     result = {}
@@ -118,7 +129,7 @@ def invalid_fields(ds):
     return bad
 
 
-def check_history(r, directory, kind, gf):
+def check_history(r, directory, kind, gf, steps=STEPS, stride=1):
     path = directory / "history.nc"
     fields = {"xtime", "indexToCellID", "areaCell", "zgrid", "zz", "rho_zz", "theta", "rho",
               "qv", "qc", "qr", "qi", "qs", "qg", "rainc", "rainnc", *GASES[kind]}
@@ -128,8 +139,10 @@ def check_history(r, directory, kind, gf):
         missing = sorted(fields - set(ds.variables))
         if not r.check(not missing, f"history contains all required fields (missing {missing})"):
             return {}
-        if not r.check(cu.xtimes(ds) == [cu.model_time(i * cu.DT) for i in range(STEPS + 1)],
-                       "history includes every step from initialization through one hour"):
+        times = [cu.model_time(i * cu.DT) for i in range(0, steps + 1, stride)]
+        message = ("history includes every step from initialization through one hour" if steps == STEPS and stride == 1
+                   else f"history every {stride} steps through step {steps}")
+        if not r.check(steps % stride == 0 and cu.xtimes(ds) == times, message):
             return {}
         cadence.cell_order(ds)
         bad = invalid_fields(ds)
@@ -138,7 +151,7 @@ def check_history(r, directory, kind, gf):
         ds.set_auto_mask(False)
         weight = ds["areaCell"][:][:, None] * np.diff(ds["zgrid"][:], axis=1) * ds["zz"][:]
         mass = weight[None] * ds["rho_zz"][:]
-        if not r.check(mass.shape == (STEPS + 1, cadence.NCELLS, 55) and np.all(mass > 0),
+        if not r.check(mass.shape == (len(times), cadence.NCELLS, 55) and np.all(mass > 0),
                        "positive dry mass on the entire global grid"):
             return {}
         history = {}
@@ -153,7 +166,8 @@ def check_history(r, directory, kind, gf):
                                          history_kg=history[g].tolist())
         no2 = ds["qNO2"][:2]
         r.check(no2[1].min() < .9 * no2[0].min() and no2[1].max() > 1.1 * no2[0].max(),
-                "initially uniform NO2 shows both production and loss on step one")
+                "initially uniform NO2 shows both production and loss on step one" if stride == 1
+                else f"initially uniform NO2 shows production and loss after {stride} steps")
         if kind == "chapman":
             r.check(history["qO1D"][0] == 0 and np.all(history["qO1D"][1:] > 0),
                     "photolysis produces excited oxygen from an initially zero field")
@@ -161,17 +175,18 @@ def check_history(r, directory, kind, gf):
     return history
 
 
-def check_case(directory, model, scheme, kind, enabled):
+def check_case(directory, model, scheme, kind, enabled, *, inputs=None, steps=STEPS, stride=1):
     r = cu.Report(directory.name, "reactive")
     text = cu.rank0_log(directory)
-    inputs = directory.parent / "inputs"
+    if inputs is None:
+        inputs = directory.parent / "inputs"
     _, convection, pbl, surface = cadence.SCHEMES[scheme]
     flag = "T" if enabled else "F"
     gases = GASES[kind]
     args = SimpleNamespace(model=model, convection=convection, pbl=pbl, sfclayer=surface, dt_cu=cu.DT,
                            pbl_transport=flag, cu_transport=flag, budget=PROCESSES if enabled else (),
                            exit_status=int((directory / "exit-status").read_text()))
-    cu.check_run_log(r, directory, text, args, STEPS, len(gases))
+    cu.check_run_log(r, directory, text, args, steps, len(gases))
     r.check(cu.counted(r"Output Log File for task\s+0 of\s+(\d+)", text) == 8, "eight MPI ranks")
     expected_init = "chapman.nc" if kind == "chapman" else "gas_init.nc"
     links = {"init.nc": expected_init, PARTITION: PARTITION}
@@ -184,7 +199,7 @@ def check_case(directory, model, scheme, kind, enabled):
     errors = [line for line in logs.splitlines() if ERROR.search(line)]
     r.check(not errors, f"no clipping, failed chemistry, invalid arithmetic or abort ({errors[:2]})")
     blocks = cu.STEP.split(text)[2::2]
-    r.check([[float(t) for t in cadence.SOLVE.findall(b)] for b in blocks] == [[cu.DT]] * STEPS,
+    r.check([[float(t) for t in cadence.SOLVE.findall(b)] for b in blocks] == [[cu.DT]] * steps,
             "one complete 720 s MICM solve per step")
     r.check("lightning source disabled" in text and
             [float(v) for v in re.findall(r"Effective absolute tolerance for NO: (\S+)", text)] == [NO_ATOL],
@@ -198,18 +213,18 @@ def check_case(directory, model, scheme, kind, enabled):
     mapping = [("q" + name, int(i)) for name, i in cu.MAPPED.findall(text)]
     valid = r.check(sorted(n for n, i in mapping) == sorted(gases) and len({i for n, i in mapping}) == len(gases),
                     f"unique gas map {mapping}")
-    history = check_history(r, directory, kind, scheme == "gf")
+    history = check_history(r, directory, kind, scheme == "gf", steps, stride)
     if enabled:
         for process in PROCESSES:
-            cu.check_budget_lines(r, text, process, STEPS, scheme == "gf", ngases=len(gases))
-        cadence.check_held(r, text, cadence.schedule(STEPS, cadence.DT), 8, False, scheme == "gf")
+            cu.check_budget_lines(r, text, process, steps, scheme == "gf", ngases=len(gases))
+        cadence.check_held(r, text, cadence.schedule(steps, cadence.DT), 8, False, scheme == "gf")
         if valid and history and not r.data["failures"]:
-            rows = checked_rows(r, text, kind, mapping)
+            rows = checked_rows(r, text, kind, mapping, steps)
             if rows:
                 for (process, gas), records in rows.items():
                     r.metrics["budgets"][process]["gases"][gas].update(
                         max_dq=max(x["max_dq"] for x in records), max_nsub=max(x["max_nsub"] for x in records))
-                check_operators(r, kind, history, rows)
+                check_operators(r, kind, history, rows, stride)
     else:
         r.check("[transport] budget " not in text, "no transport budget when both processes are disabled")
     return r
@@ -237,12 +252,14 @@ def compare(r, on, off, kind):
             r.metrics["gases"][g]["max_difference"] = change
 
 
-def write_csv(path, results):
+def write_csv(path, results, *, sparse=False):
+    """Only step-by-step histories support summing the isolated chemistry increments."""
     fields = ("max_abs_rel", "max_residual", "accumulated", "max_nsub", "max_dq")
+    boundaries = ["sampled_resolved_max_rel"] if sparse else ["net_chemistry_kg", "resolved_max_rel"]
     with path.open("x", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(["case", "ranks", "steps", "gas", "min_kg_kg", "max_kg_kg", "initial_kg", "final_kg",
-                         "net_chemistry_kg", "resolved_max_rel", "max_on_off_kg_kg", "min_active", "max_active",
+                         *boundaries, "max_on_off_kg_kg", "min_active", "max_active",
                          *[p + "_" + k for p in PROCESSES for k in fields]])
         for name, case in results.items():
             m = case["metrics"]
@@ -250,11 +267,14 @@ def write_csv(path, results):
                 values = [g["minimum"], g["maximum"], g["history_kg"][0], g["history_kg"][-1]]
                 if "budgets" in m:
                     active = m["budgets"]["CU"]["active_columns"]
-                    values += [sum(g["chemistry_kg"]), g["resolved_max_rel"], g["max_difference"], min(active), max(active)]
+                    if not sparse:
+                        values.append(sum(g["chemistry_kg"]))
+                    values += [g["resolved_max_rel"], g["max_difference"], min(active), max(active)]
                     values += [m["budgets"][p]["gases"][gas][k] for p in PROCESSES for k in fields]
                 else:
-                    values += [""] * (5 + len(PROCESSES) * len(fields))
-                writer.writerow([name, 8, STEPS, gas, *[f"{v:.8e}" if isinstance(v, float) else v for v in values]])
+                    values += [""] * (len(boundaries) + 3 + len(PROCESSES) * len(fields))
+                writer.writerow([name, 8, m["time_steps"], gas,
+                                 *[f"{v:.8e}" if isinstance(v, float) else v for v in values]])
 
 
 def main():
