@@ -1,12 +1,10 @@
 # Implementation plan: convective transport of MICM tracers
 
-C4 passed on 2026-12-16. The [C3 record](#c3-record) covers new
-Tiedtke with YSU and the [C4 record](#c4-record) covers Grell-Freitas
-with MYNN updraft EDMF. Both transport inert MICM gases on the 120-km
-global case at the default convection interval. The
-[C3 questions](#decisions-awaiting-the-users-confirmation) remain open.
-C5 covers cadence, chemistry intervals, restart and MPI comparisons.
-C6 covers coupled reactive chemistry and final qualification.
+The [C5 record](#c5-record) covers convection and chemistry intervals,
+the restart clock and MPI decomposition. It extends [new Tiedtke with
+YSU](#c3-record) and [Grell-Freitas with MYNN updraft EDMF](#c4-record)
+on the 120-km global case. The [C3 questions](#decisions-awaiting-the-users-confirmation)
+remain open. C6 covers coupled reactive chemistry and final qualification.
 
 The plan was refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
@@ -392,8 +390,8 @@ Requirements kept from the original plan:
   C4 also added the new Tiedtke error check and global cell IDs, shared the
   OpenMP message, and separated the common decimal reference and reporting
   code. The C3 measurement and other nonblocking cleanup items remain open.
-- [ ] C5: native cadence check, convection intervals, chemistry intervals,
-  restart and MPI ([Cadence](#cadence-held-operators-and-restart)).
+- [x] C5 completed on 2026-12-16. Both pairs passed the [cadence, chemistry
+  interval, restart and MPI checks](#c5-record).
 - [ ] C6: coupled reactive runs, the final qualification, and close #41.
   - Reactive runs with the LNOx invariants and Chapman/NOx.
   - A GCC eight-rank qualification run, with recorded results.
@@ -1902,6 +1900,213 @@ python "$tests/columns/make_gf_fixtures.py" "$run_root/capture" "$run_root/gf_co
 cmp "$tests/columns/gf_columns.txt" "$run_root/gf_columns.txt"
 "$tests/check_cu_gf.sh" "$case_root" "$run_root/qualification" \
     "$data/model-compat/build/atmosphere_model" "$data/runs/baseline-1io"
+```
+
+## C5 record
+
+### Convection and chemistry clocks
+
+The production change in `584f0a2b` uses the interval in seconds that
+`physics_run_init` already resolved. With convective MICM transport
+enabled and an active supported scheme, `config_conv_interval` can be
+`'none'` or an interval at least as long as `config_dt`. There is at
+most one convection call per model step. The two negative cases at
+600 s with a 720 s step stopped at initialization with exit status 6.
+The `gate-interval` cases in `check_cu_ntiedtke.sh` and
+`check_cu_gf.sh` now check this limit. They replace the historical
+1800 s rejection cases in C3 and C4. The closure, pairing and
+single-thread rules still apply.
+
+With transport switched off in the C4 build, the first checks followed
+`L_CONV`, scheme timers and the full native heating field on every
+step. The C5 controls repeat this with both `rthcuten` and `rqvcuten`.
+Both tendencies change at every call and hold their bits between calls.
+Convective rain matches the paired gas-transport run bitwise at every
+common history time.
+The table counts steps from 1. New Tiedtke uses `dt_dyn * n_cu` in its
+pre- and post-processing, where `n_cu = max(nint(dt_cu/dt_dyn), 1)`.
+Grell-Freitas takes `dt_dyn` for the deep and shallow calculations.
+A separate local build under `c5-dev/clock-probe` printed `delt`
+immediately before `cu_ntiedtke_run` and `dt` before `cup_gf`.
+All eight ranks agreed in each of six one-step runs under
+`c5-dev/runs/probe-*`. The production build has no probe.
+
+| Convection interval | Native control steps | Calls on steps | New Tiedtke `delt` | Grell-Freitas `dt` | Oldest operator |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `'none'` | 5 | 1, 2, 3, 4, 5 | 720 s | 720 s | 0 steps |
+| `00:36:00` | 10 | 1, 4, 7, 10 | 2160 s | 720 s | 2 steps |
+| `00:30:00` | 10 | 1, 4, 6, 9 | 2160 s | 720 s | 2 steps |
+
+The two native integration times are properties of MPAS. Each gas
+operator uses **720 s** on every step and takes new gas concentrations
+after chemistry and PBL transport. The nominal convection alarm controls
+its refresh. For example, the 1800 s alarm rings at 2160 s, then at
+3600 s. Rounding the interval once and repeating three steps would drift.
+
+For each coupled suite the six-hour run at 2160 s took 30 model steps,
+10 convection calls and 30 chemistry solves. The two-hour default-interval
+run solved chemistry on steps 3, 6 and 9. The three-hour run at 1800 s
+refreshed on steps 1, 4, 6, 9, 11 and 14 and solved chemistry on steps
+7 and 14. The checker reads MICM's completed solve time for each step
+and checks the accumulated 2160 or 5040 s on those solves. It requires
+one PBL and one CU budget per gas on every step, including skipped
+chemistry steps. It also checks the exact refresh stamps, held plume
+counts, uniform `qNO2` and nonnegativity. The column test changes the
+bottom gas on three successive applications of one cached operator,
+then replaces the active plume with a zero operator.
+
+Across 100 coupled model steps per scheme, each process contributed 300
+budget lines, one per gas per step. Each row below gives maxima over
+all cases and all three gases. The accumulation is over a single case
+and gas. The limits are `1e-12` for each step and column and `1e-8`
+for the accumulation.
+
+| Process | Active columns | Max absolute relative increment | Max column residual | Max accumulated residual |
+| --- | ---: | ---: | ---: | ---: |
+| New Tiedtke | 16097–26463 | 2.3135e-18 | 1.5477e-15 | 2.4477e-17 |
+| YSU | 40962 | 4.4873e-18 | 2.0699e-15 | 4.4099e-17 |
+| Grell-Freitas | 8228–13273 | 3.9290e-18 | 1.1459e-15 | 4.1241e-17 |
+| MYNN | 40962 | 4.1764e-18 | 2.1961e-15 | 5.0382e-17 |
+
+### Realized increments
+
+The C5 harness in `9532bac6` passed 109 Python tests and all 886
+checks in 19 Fortran programs, including 173 in `test_cu_gas`.
+The eight-rank resting supercell used 3 s model steps and a known
+source or a fixed plume in the CU double. Ten comparisons passed.
+The independent calculation starts from the current profile on every
+step and uses the layer dry masses. For the inert runs the table gives
+the maximum error across both doubles, every gas, layer, cell and
+step. The combined case uses the plume after the PBL diffusion double.
+
+| Advection and operator | Steps | MICM solves on steps | Max absolute increment error (kg/kg) | Max relative column error |
+| --- | ---: | --- | ---: | ---: |
+| Monotonic, source and plume separately | 3 | 1, 2, 3 | 2.647e-23 | 1.388e-16 |
+| Ordinary, source and plume separately | 3 | 1, 2, 3 | 5.294e-23 | 1.388e-16 |
+| Monotonic, source and plume separately | 8 | 3, 6 | 2.647e-23 | 3.327e-16 |
+| Monotonic, source and plume separately | 8 | 7 | 3.970e-23 | 3.327e-16 |
+| Monotonic, PBL then CU | 3 | 1, 2, 3 | 5.294e-23 | 4.165e-16 |
+
+Reversing the process order would exceed the layer tolerance by
+1.846e-14 kg/kg. The tenth comparison enables NO2 photolysis and uses
+a matching run with both doubles off to obtain the post-chemistry gas
+on the first step. Applying the plume to that state passed. A tendency
+from the pre-chemistry gas would exceed tolerance by at least
+4.69e-16 kg/kg. This isolated test leaves coupled reactive chemistry
+to C6.
+
+The saved `c5-dev/realized` histories use lossless NetCDF-4 classic
+compression. Dimensions, attributes and every variable's data bits
+were compared with the original outputs. Rechecking the compressed
+files reproduced the ten JSON reports byte for byte.
+
+### Restart
+
+Each six-hour run wrote checkpoints at 03 and 06 UTC. Starting again at
+03 UTC, a common convection and radiation boundary with chemistry every
+step, reproduced every history field bitwise at 04, 05 and 06 UTC for
+both suites. The first step rebuilt the operator from the checkpoint.
+The gas arrays in the checkpoints themselves also matched the hourly
+history bitwise.
+
+The one-hour legs that wrote the 01 UTC checkpoints matched the
+continuous runs bitwise. Restarting from them moved the convection
+calls from 01:12 and 01:48 to 01:00 and 01:36. Radiation was on a
+boundary. The table reports the maximum absolute difference from the
+continuous run at 02 UTC in kg/kg. Only the aligned restart requires
+bitwise equality.
+
+| Restart off the convection boundary | qNO | qNO2 | qO3 |
+| --- | ---: | ---: | ---: |
+| New Tiedtke and YSU | 5.8214e-10 | 2.2747e-24 | 5.5175e-8 |
+| Grell-Freitas and MYNN | 8.5853e-10 | 2.0680e-24 | 7.9494e-8 |
+
+### MPI and evidence
+
+The first hour of the continuous eight-rank run is the reference for
+the 1-, 2- and 4-rank runs. These five steps cover the first plume,
+two held steps and a second plume with a held step. The checker validates
+`indexToCellID` as a permutation of 1 through 40962 and sorts each file
+independently before comparing. The gas thresholds are `atol = 1e-18`
+kg/kg and `rtol = 1e-10`. For both pairs the maximum absolute
+difference was zero for qNO, qNO2 and qO3 at every rank count.
+
+The extra eight-rank case gives rank 7 the 16 southernmost cells and
+merges its original partition into rank 0.
+The census reduction now includes `inactive_ranks`. For both schemes
+exactly one rank had zero active columns on all five steps. The three
+gas fields matched the original partition bitwise.
+
+The [case and species manifest](convective-transport-c5.csv) gives the
+start time in hours after 00 UTC on 2024-10-15 and each run's length.
+`interval_s` is the resolved interval, including 720 for `'none'`.
+The six native controls have no gas budget. For each other case
+`max_abs_rel` is the largest absolute relative domain increment,
+`max_residual` the largest relative column residual and `accumulated`
+the sum of the absolute relative domain increments. The last column
+reports the maximum absolute gas difference against `main` when the
+runs are paired. The full JSON keeps every step's refresh, plume census
+and active counts together with the per-species metrics and checksums.
+All 994 checks passed across 26 global cases. A second pass over the
+saved files reproduced the JSON and CSV byte for byte.
+
+### Reproducing C5 on this Mac
+
+The machine used GNU Fortran 16.2.0, double precision, MPICH 5.0.2,
+one PIO writer and one thread per rank. Both builds started from
+`584f0a2b`. The double build substituted the PBL and CU test modules.
+The C5 input directory links to the checked C4 initial state and mechanism
+and the MPAS-GOCART2G partitions. Two exploratory Grell-Freitas launches
+ended in MPICH during startup while a build was running. The recorded
+cases ran one model at a time and completed cleanly. The updated
+`prepare_global_120km.sh` stages all three partition files for a new case.
+The instrumented clock check and the double model were separate from
+the production executable.
+
+| Input or executable | SHA-256 |
+| --- | --- |
+| `gas_init.nc` | `fc4b01f623fd4239882a4f41ddce1fac0c27d380b7cf769de96059fe23ff1c20` |
+| `inert.yaml` | `ab272d94e7de78ffafbb7d01492a3a194cab2660a6331baf397b25695a4eca8c` |
+| `x1.40962.graph.info.part.2` | `073ef8a460ea02be7b184e3d902f3259aeb19dcf7eed75b56e040d093230316d` |
+| `x1.40962.graph.info.part.4` | `82a54eb8875b749756e12b49166d84ef1f0ead1892af3e4c9a9181205722bfee` |
+| `x1.40962.graph.info.part.8` | `f56e75e1f408b632fd5cd22ad05cc59fdbb54daf1e2f8f3d6298147a1e7f577b` |
+| `polar.part.8` | `c330ab2f971d875c8c110939e56855b6b11168b0e663d9a35a75bd9af9e08778` |
+| `model/build/atmosphere_model` | `4a7066646e06ace3f897b3ca048331c3c71149525e856624e70cde33828d9e46` |
+| `double/build/atmosphere_model` | `cf51caf4b8a07c8a6435b94a4049bd9f62fa94f9c974b5724300d0d8da99f043` |
+
+Run from the repository root. This checks the saved global outputs under
+`c5-dev/qual` without overwriting the original report.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A/c5-dev"
+source "$data/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+work=$(mktemp -d "$data/recheck.XXXXXXXX")
+python "$tests/check_cu_cadence.py" "$data/global120" "$data/qual" \
+    "$data/model/build/atmosphere_model" --check-only \
+    --json "$work/cadence.json" --csv "$work/cadence.csv"
+cmp "$work/cadence.csv" docs/plans/convective-transport-c5.csv
+```
+
+For a fresh qualification, use the same environment and a new work
+directory. The shared runner starts one model at a time.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A/c5-dev"
+source "$data/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+baseline="$HOME/Data/CheMPAS/lnox_pbl_20261128/baseline"
+work=$(mktemp -d "$data/replay.XXXXXXXX")
+"$tests/build_model.sh" "$work/model"
+"$tests/build_model.sh" "$work/double" --doubles
+(cd "$work/model/build" && testing/chemistry_transport/unit/run_unit_tests.sh)
+python -m pytest -q -p no:cacheprovider "$tests"/test_*.py
+python "$tests/check_cu_cadence.py" "$data/global120" "$work/qual" \
+    "$work/model/build/atmosphere_model" --csv "$work/cadence.csv"
+CHEMPAS_RI_SET=cu "$tests/check_realized_increment.sh" "$baseline" \
+    "$work/realized" "$work/double/build/atmosphere_model"
 ```
 
 ## Verification and completion criteria

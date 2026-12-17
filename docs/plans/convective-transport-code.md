@@ -2,18 +2,17 @@
 
 [Plan](convective-transport.md) · branch `chempas-a-convect` · [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41) · companion: [pbl-transport-code.md](https://github.com/broomfield-digital/CheMPAS-A/blob/chempas-a-pbl-complete/docs/plans/pbl-transport-code.md)
 
-Updated 2026-12-16 for C4. Sections 6 and 7 describe the two convective
-adapters, their supported PBL pairs and the tests. The
-[qualification record](convective-transport.md#c4-record) gives the
-measured results and the scope of C4. Cadence and reactive chemistry
-remain in C5 and C6.
+Updated 2026-12-16 for C5. Sections 6 and 7 cover the convective
+adapters, their supported PBL pairs, the clocks and the tests. The
+[C5 record](convective-transport.md#c5-record) gives the measured cadence,
+restart and MPI results. Reactive coupled qualification remains in C6.
 
 ## 1 · Legend
 
 ```mermaid
 flowchart LR
     E["⚪ ON chempas-a<br/>landed with PR #43<br/>(PBL gas transport)"]:::existing
-    C["🟢 ON chempas-a-convect · #41<br/>C2 through C4 implemented · C5 and C6 planned"]:::cu
+    C["🟢 ON chempas-a-convect · #41<br/>C2 through C5 implemented · C6 planned"]:::cu
     X["🟥 REJECTED AT INIT<br/>while gas transport is on"]:::bad
     classDef existing fill:#f3f4f6,stroke:#6b7280,color:#111827
     classDef cu fill:#dcfce7,stroke:#15803d,stroke-width:2px,color:#052e16
@@ -146,12 +145,15 @@ and MYNN. Both use the same closed-column operator.
 ```xml
                 <nml_option name="config_micm_convective_transport" type="logical" default_value="false" in_defaults="false"
                      units="-"
-                     description="Transport every independently transported MICM gas by the final convective plumes with compensating environmental motion. Select cu_ntiedtke or cu_grell_freitas (config_gfconv_closure_deep = 0, config_gfconv_closure_shallow = 8) with config_conv_interval = 'none' and one OpenMP thread. Convection off gives zero convective transport. Required for PBL gas transport with active parameterized convection. Unsupported configurations stop at initialization."
+                     description="Transport every independently transported MICM gas by the final convective plumes with compensating environmental motion. Select cu_ntiedtke or cu_grell_freitas (config_gfconv_closure_deep = 0, config_gfconv_closure_shallow = 8) with one OpenMP thread. Set config_conv_interval to 'none' or at least one model step. The operator is refreshed at convection calls and applied to the current gases every model step. Convection off gives zero convective transport. Required for PBL gas transport with active parameterized convection. Unsupported configurations stop at initialization."
                      possible_values=".true. or .false."/>
 ```
 
-C3 and C4 qualify the default convection interval. C5 covers other
-intervals and tests the rebuild on the first step after restart.
+The physics manager resolves `none` to the model step and sets the
+convection alarm for explicit intervals. `cu_gas_init` uses the same
+`dt_cu` and `dt_dyn` in seconds. With active convection, gas transport
+requires `dt_cu >= dt_dyn`. C5 tested 720, 1800 and 2160 s at a model
+step of 720 s.
 
 ### 6.2 Initialization gate
 
@@ -170,12 +172,12 @@ flowchart TD
     B -->|"yes"| Z2["logged no-op"]:::existing
     B -->|"no"| C{"convection_scheme"}
     C -->|"off"| Z3["supported · nothing transported"]:::cu
-    C -->|"cu_ntiedtke"| I{"config_conv_interval = 'none'"}
+    C -->|"cu_ntiedtke"| I{"dt_cu ≥ dt_dyn"}
     C -->|"cu_grell_freitas"| G{"deep = 0 and shallow = 8"}
     G -->|"yes"| I
     G -->|"no"| F1["fatal · unsupported closure"]:::bad
     C -->|"any other"| F2["fatal · no adapter"]:::bad
-    I -->|"no"| F4["fatal · interval not qualified (C5)"]:::bad
+    I -->|"no"| F4["fatal · interval shorter than a model step"]:::bad
     I -->|"yes"| T{"OpenMP threads > 1"}
     T -->|"yes"| F3["fatal"]:::bad
     T -->|"no"| OK1["enabled · one or two updrafts and one downdraft"]:::cu
@@ -196,8 +198,8 @@ PBL gas transport are both active.
 
 Either convection scheme can also transport gases with PBL gas transport
 off. With convection off the existing PBL settings still apply. The
-global tests check that rejected combinations, nondefault closures and an
-unqualified interval stop at initialization with the intended message.
+global tests check the initialization errors for unsupported combinations,
+nondefault closures and an interval shorter than the model step.
 
 ### 6.3 Operator cache, store, stamp and age
 
@@ -243,8 +245,9 @@ The driver and transport assembly use these entry points in order.
 - `tracer_transport_assemble_columns` calls `cu_gas_begin_step(dt)` and
   records `cu_gas_refresh_time()` in `bud_cu`. With
   `config_micm_transport_budget`, it writes one census line per step, summed
-  over ranks:
-  `[transport] census CU t=... refresh=... columns=... deep=... shallow=... midlevel=... closed=...`.
+  over ranks. The last field counts ranks with no active column for any gas.
+
+  `[transport] census CU t=... refresh=... columns=... deep=... shallow=... midlevel=... closed=... inactive_ranks=...`
 
 The store derives entrainment by continuity and marks a column active
 only after validating its fluxes. In the Grell-Freitas census a mixed
@@ -493,14 +496,24 @@ model step            1    2    3    4    5    6    7    8    9   10
 convection alarm      ●              ●              ●              ●     ● scheme called, operator refreshed
 operator age          0    1    2    0    1    2    0    1    2    0     fatal if age·dt ≥ interval
 chemistry every 1     c    c    c    c    c    c    c    c    c    c
-chemistry every 3     c              c              c              c
-chemistry every 7     c                                  c
+chemistry every 3               c              c              c
+chemistry every 7                                   c
 R_cu, active cell     r    r    r    r    r    r    r    r    r    r     r = operator(q_fresh, dt)
 R_cu, inactive cell   0    0    0    0    0    0    0    0    0    0     zero operator stored at refresh
 
-never: R_cu reused across steps · anything × dt_cu · an operator used past its interval
-restart at step 7: the alarm rings at the restart time → refresh → bitwise equal to the continuous run
+Restart on a common clock boundary → alarm rings at restart → operator rebuilt
 ```
+
+Chemistry accumulates the elapsed model time first. With a seven-step
+interval its first solve is on step 7. Convective transport applies the
+current plumes to the current gases once on **every** step, including
+steps between solves. Only the operator persists between convection calls.
+
+At an interval of 1800 s and `dt = 720 s` the convection calls in the
+first ten steps occur on 1, 4, 6 and 9. The first call after an alarm
+crossing keeps the nominal phase for the following alarm. At restart
+the phase begins again. The checkpoint test uses a boundary common to
+convection and radiation, with chemistry every step.
 
 ### 6.10 Stages
 
@@ -525,7 +538,7 @@ The shared harness lives in `testing/chemistry_transport/` on this branch.
 testing/chemistry_transport/
 ├── check_budget.py                      ⚪ frozen thresholds (plan, Verification)
 ├── check_transport_budget.py            ⚪ parses the config_micm_transport_budget log (PBL and CU lines)
-├── check_realized_increment.{sh,py}     ⚪ requested vs. applied increment; add a CU test double
+├── check_realized_increment.{sh,py}     🟢 C5 CU increments on solve and skipped steps, active photolysis
 ├── make_resting_init.py                 ⚪ resting dry base state for the increment proof
 ├── make_pbl_init.py                     ⚪ vertically varying gases (pattern for the 120-km case)
 ├── qualification_record.py              ⚪ provenance and manifests
@@ -564,12 +577,14 @@ testing/chemistry_transport/
 ├── cu_qualification_report.py          🟢 ledger, summaries and plume counts
 ├── test_gf_reference.py                🟢 C4 reproduce the five references
 ├── check_cu_gf.sh                      🟢 C4 Grell-Freitas, MYNN EDMF and seven gates
-├── check_cu_{intervals,restart,mpi,chemistry_intervals}.sh   🟢 C5 (planned)
+├── check_cu_cadence.py                 🟢 C5 clocks, held operators, chemistry, restart, MPI and CSV
+├── test_check_cu_cadence.py            🟢 C5 alarm, tendency, census and cell alignment tests
 └── run_cu_qualification.sh              🟢 C6 (planned)
 ```
 
 The thresholds stay those of the PBL plan, frozen in `check_budget.py`: the
 closed-column relative residual is ≤ 1e-12 per call and ≤ 1e-10 over 1,000
 calls; the full-run residual is ≤ 1e-8; uniform profiles use `atol = 1e-20`
-and `rtol = 1e-12`; parallel and restart comparisons use `atol = 1e-18` and
-`rtol = 1e-10`; and zero species stay exactly zero.
+and `rtol = 1e-12`; MPI comparisons use `atol = 1e-18` and
+`rtol = 1e-10`. Aligned restarts must match bitwise and zero species stay
+exactly zero.
