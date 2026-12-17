@@ -24,12 +24,14 @@ stage() {
     #   mynn_edmf, mynn_edmf_dd       config_mynn_edmf / config_mynn_edmf_dd (integer)
     #   init           initial state (default gas_init.nc); a relative path is taken in case_root
     #   duration       config_run_duration and the restart interval (default 06:00:00)
+    #   chemistry      inert (default), lnox or chapman (inputs from run_cu_qualification.sh)
     #   chemistry_interval  config_chemistry_interval in seconds (default 0)
     #   restart_interval    defaults to duration, or none to skip restart output
     #   restart_from   restart file whose timestamp sets config_start_time
     #   ranks          MPI tasks (1, 2, 4 or 8), partition defaults to the case's file for that size
     #   partition      alternate partition file for the requested ranks
-    #   history        standard (default), cadence (also cell IDs) or native (tendencies every step)
+    #   history        standard (default), cadence (also cell IDs), native (tendencies every step)
+    #                  or reactive (scalars and dry mass every step)
     #   model          atmosphere_model (default $model)
     # The case directory is made only after the options are checked.
     if (( $# < 1 )) || [[ -z $1 ]]; then
@@ -56,7 +58,7 @@ for arg in sys.argv[4:]:
     options[key] = value
 keys = {'suite', 'pbl_transport', 'cu_transport', 'budget', 'convection', 'conv_interval', 'pbl',
         'sfclayer', 'init', 'duration', 'model', 'chemistry_interval', 'restart_interval', 'restart_from',
-        'ranks', 'partition', 'history'}
+        'ranks', 'partition', 'history', 'chemistry'}
 integers = {'closure_deep': 'config_gfconv_closure_deep', 'closure_shallow': 'config_gfconv_closure_shallow',
             'mynn_edmf': 'config_mynn_edmf', 'mynn_edmf_dd': 'config_mynn_edmf_dd'}
 keys.update(integers)
@@ -85,9 +87,14 @@ chemistry = int(options.get('chemistry_interval', '0'))
 if chemistry < 0:
     sys.exit('stage: chemistry_interval must be nonnegative')
 history = options.get('history', 'standard')
-if history not in ('standard', 'cadence', 'native'):
+if history not in ('standard', 'cadence', 'native', 'reactive'):
     sys.exit(f'stage: unknown history selection: {history}')
-output_interval = '00:12:00' if history == 'native' else '1:00:00'
+output_interval = '00:12:00' if history in ('native', 'reactive') else '1:00:00'
+mechanisms = {'inert': 'inert.yaml', 'lnox': 'lnox_o3.yaml', 'chapman': 'chapman_nox.yaml'}
+kind = options.get('chemistry', 'inert')
+if kind not in mechanisms:
+    sys.exit(f'stage: unknown chemistry: {kind}')
+chapman = kind == 'chapman'
 
 model = options.get('model', default_model)
 if not model:
@@ -96,7 +103,7 @@ model_dir = Path(os.path.abspath(model)).parent
 model = Path(model).resolve()
 if not (model.is_file() and os.access(model, os.X_OK)):
     sys.exit(f'stage: not an executable: {model}')
-init = Path(options.get('init', 'gas_init.nc'))
+init = Path(options.get('init', 'chapman.nc' if chapman else 'gas_init.nc'))
 init = (init if init.is_absolute() else case_root / init).resolve()
 if not init.is_file():
     sys.exit(f'stage: no initial state: {init}')
@@ -128,9 +135,25 @@ partition = Path(options.get('partition', case_root / part_name)).resolve()
 if ranks > 1 and not partition.is_file():
     sys.exit(f'stage: no partition file: {partition}')
 try:
-    mechanism = (case_root / 'inert.yaml').read_bytes()
+    mechanism = (case_root / mechanisms[kind]).read_bytes()
 except OSError as exc:
     sys.exit(f'stage: cannot read the mechanism: {exc}')
+if chapman:
+    for name in ('tuvx_chapman_nox.json', 'tuvx_upper_atm.csv', 'data'):
+        if not (case_root / name).exists():
+            sys.exit(f'stage: missing Chapman photolysis input: {name}')
+
+photolysis = [
+    ('config_tuvx_config_file', "'tuvx_chapman_nox.json'" if chapman else "''"),
+    ('config_tuvx_top_extension', 'true' if chapman else 'false'),
+    ('config_tuvx_upper_column_mode', "'legacy_static'" if chapman else "'none'"),
+    ('config_tuvx_extension_file', "'tuvx_upper_atm.csv'" if chapman else "''"),
+    ('config_j_no2_max', '0.01' if kind == 'lnox' else '0.0'),
+]
+if kind != 'inert':
+    photolysis.append(('config_chemistry_use_grid_coords', 'true'))
+if chapman:
+    photolysis.append(('config_tuvx_update_interval', '3600.0'))
 
 physics = [
     ('config_sst_update', 'false'),
@@ -185,17 +208,11 @@ groups = [
     ]),
     ('IAU', [('config_IAU_option', "'off'")]),
     ('chemistry', [
-        ('config_micm_file', "'inert.yaml'"),
+        ('config_micm_file', f"'{mechanisms[kind]}'"),
         ('config_chemistry_interval', f'{chemistry}.0'),
         ('config_chem_substeps', '1'),
     ]),
-    ('photolysis', [
-        ('config_tuvx_config_file', "''"),
-        ('config_tuvx_top_extension', 'false'),
-        ('config_tuvx_upper_column_mode', "'none'"),
-        ('config_tuvx_extension_file', "''"),
-        ('config_j_no2_max', '0.0'),
-    ]),
+    ('photolysis', photolysis),
     ('lnox', [('config_lnox_source_rate', '0.0')]),
     ('physics', physics),
     ('soundings', [('config_sounding_interval', "'none'")]),
@@ -257,13 +274,18 @@ run.mkdir()
 </streams>
 ''')
 fields = ['xtime', 'scalars', 'rainc', 'rainnc', 'theta', 'rho']
-if history == 'cadence':
+if history in ('cadence', 'reactive'):
     fields.append('indexToCellID')
+    if history == 'reactive':
+        fields += ['areaCell', 'zgrid', 'zz', 'rho_zz']
 elif history == 'native':
     fields = ['xtime', 'rthcuten', 'rqvcuten', 'rainc', 'indexToCellID']
 (run / 'stream_list.atmosphere.output').write_text('\n'.join(fields) + '\n')
 
-(run / 'inert.yaml').write_bytes(mechanism)
+(run / mechanisms[kind]).write_bytes(mechanism)
+if chapman:
+    for name in ('tuvx_chapman_nox.json', 'tuvx_upper_atm.csv', 'data'):
+        os.symlink((case_root / name).resolve(), run / name)
 os.symlink(model, run / 'atmosphere_model')
 os.symlink(init, run / 'init.nc')
 if restart:
