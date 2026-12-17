@@ -1,16 +1,14 @@
 # Implementation plan: convective transport of MICM tracers
 
-Status: in progress. C2, the harness, the column kernel and the held operator,
-landed on 2026-12-15 with no scheme connected; see
-[Work and tracking](#work-and-tracking). C3 followed on 2026-12-15 (see the
-[C3 record](#c3-record)). `config_micm_convective_transport` now transports
-the MICM gases with new Tiedtke at the default convection interval, alone or
-with YSU's PBL gas transport, qualified on the 120-km global case. Three
-decisions taken during C3 by the executor of the plan (Claude), and one open
-design question, await the user's confirmation
-([list](#decisions-awaiting-the-users-confirmation)). C4 to C6
-are not started. The plan was
-refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
+C4 passed on 2026-12-16. The [C3 record](#c3-record) covers new
+Tiedtke with YSU and the [C4 record](#c4-record) covers Grell-Freitas
+with MYNN updraft EDMF. Both transport inert MICM gases on the 120-km
+global case at the default convection interval. The
+[C3 questions](#decisions-awaiting-the-users-confirmation) remain open.
+C5 covers cadence, chemistry intervals, restart and MPI comparisons.
+C6 covers coupled reactive chemistry and final qualification.
+
+The plan was refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
 records what changed since the original audit of 2026-10-18. The user
 confirmed all nine of its [decisions](#decisions-in-this-refresh) on
@@ -18,7 +16,7 @@ confirmed all nine of its [decisions](#decisions-in-this-refresh) on
 Grell-Freitas, the PBL pairing rule, the harness copy, the global test case,
 the gas downdraft's starting air, how the export patch is carried and the
 MMM-physics pin.
-These are development plans, not supported capabilities.
+The qualification applies to the tested configurations on this branch.
 
 - Tracking issue: [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41).
 - Branch: `chempas-a-convect`, from `chempas-a` at `89008ed5`. On 2026-12-15
@@ -194,7 +192,8 @@ gas.
 
 ## Findings
 
-Paths are relative to `src/core_atmosphere/`.
+These findings describe the tree at the December 15 refresh, before
+the C2 through C4 changes. Paths are relative to `src/core_atmosphere/`.
 
 | Location | Finding and consequence |
 | --- | --- |
@@ -339,10 +338,8 @@ Requirements kept from the original plan:
   their record.
   - `config_micm_convective_transport`, capability table, capture, stamp and
     age check.
-  - New Tiedtke at the default convection interval, alone or with YSU's PBL
-    gas transport. With parameterized convection active, gas transport
-    requested with any other convection scheme, PBL scheme or convection
-    interval stops at initialization.
+  - C3 qualified new Tiedtke at the default convection interval, alone or
+    with YSU's PBL gas transport. C4 added the Grell-Freitas pair.
   - Two adapter rules were amended from captured data: zero plume water on
     a face with flux, and detrainment exported outside the plume. The
     executor of the plan (Claude) amended both and accepted the humidity
@@ -390,8 +387,11 @@ Requirements kept from the original plan:
       characters of a differing row; `json.dumps(default=int)` in the
       measurement mode; the full `Column` built per record in the maker's
       scan; expected messages printed by two negative-path self-tests.
-- [ ] C4: Grell-Freitas deep and shallow, with MYNN EDMF
-  ([Scheme stages](#scheme-stages)).
+- [x] C4 completed on 2026-12-16. Grell-Freitas deep and shallow with
+  MYNN updraft EDMF passed the [global qualification](#c4-global-qualification).
+  C4 also added the new Tiedtke error check and global cell IDs, shared the
+  OpenMP message, and separated the common decimal reference and reporting
+  code. The C3 measurement and other nonblocking cleanup items remain open.
 - [ ] C5: native cadence check, convection intervals, chemistry intervals,
   restart and MPI ([Cadence](#cadence-held-operators-and-restart)).
 - [ ] C6: coupled reactive runs, the final qualification, and close #41.
@@ -1665,6 +1665,245 @@ stage did not change it.
 - The measurement mode of `measure_cu_ntiedtke.py` has no automated test.
 - The measurements cover 3 of the 30 calls.
 
+## C4 record
+
+On 2026-12-16, `d0350106` added the Grell-Freitas adapter and MYNN
+updraft EDMF pairing. `55205919` added the capture, reference and model
+tests. Review led to `5a281924`, which preserves the arithmetic of
+the existing new Tiedtke adapter. The
+[scheme notes](convective-transport-code.md#67-grell-freitas-export-c4)
+describe the faces, limiters and dry-air conversion.
+
+### Scope and choices
+
+- Grell-Freitas uses `config_gfconv_closure_deep = 0` and
+  `config_gfconv_closure_shallow = 8`. The convection interval is
+  `'none'`. The adapter applies the two updrafts and deep downdraft
+  together, once per step. It uses the final feedback mask and both
+  factors from `neg_check` for the deep plumes.
+- The coupled run uses `bl_mynn`, `sf_mynn`, `config_mynn_edmf = 1`
+  and `config_mynn_edmf_dd = 0`. The post-chemistry order stays PBL
+  then CU. Gas concentrations are rebuilt from the current environment
+  at each substep. Downdrafts start from environmental air. Each plume
+  has its own upwind compensating flow, as in C3.
+- The first coupled test caught a negative MYNN updraft. In the pinned
+  `DMP_mf`, positive virtual heat flux can launch updrafts while
+  sensible heat flux is negative. The surface heat limiter can then
+  reverse the entire plume area. C4 treats this as zero available
+  upward area for passive gases. It reports these columns as
+  `reversed` in the budget log. Local diffusion remains available. The
+  meteorological fields retain MYNN's signed result. The scheme test
+  reproduces this condition with a moist convective column and tests
+  the export with and without gas transport. An isolated negative face,
+  a mixed-sign profile, or a nonzero mixing fraction in a reversed
+  profile fails the gas operator checks.
+- This treatment of the heat limiter and the dry conversion are
+  modeling choices. The tests establish numerical behavior and
+  conservation. Physical validation against observations, the
+  [C3 questions](#decisions-awaiting-the-users-confirmation), C5
+  cadence and restart comparisons, and C6 reactive chemistry remain
+  separate. Scavenging and wet deposition remain out of scope.
+
+### Inputs and builds on this Mac
+
+The local data root is `~/Data/CheMPAS-A/c4-dev`. This run regenerated
+the 120-km case on Apple silicon with GCC/gfortran 16.2, double
+precision, MUSICA, eight MPICH ranks and OpenMP off.
+`environment.sh` in the data root selects the local toolchain, GNU
+utilities and the NetCDF library path. Multiple PIO writers stalled at
+the first history record on this Mac. The baseline and all comparisons
+used one I/O task with all eight compute ranks.
+
+The grid and static archives came from the
+[MPAS mesh server](https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/).
+The [NOAA GFS analysis](https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20241015/00/atmos/gfs.t00z.pgrb2.0p25.f000)
+is for 2024-10-15 00 UTC. The GRIB file also matched the object ETag
+`f021b72dedd709c68be7873ced7d3b42` by MD5. WPS 4.6.0 ungrib and the
+MPAS initializer produced 40,962 cells, 55 layers and a 30-km model
+top. All 111 floating-point init fields were finite. The interpolation
+produced 1,108 negative water-vapor values in 498 cells. The init file
+was left intact. As in C3 the physics interface uses
+`qv_p = max(0.,qv)`. The seven missing hydrometeor fields in the GFS
+initialization were reported on startup in the baseline and test runs.
+
+| Input | SHA-256 |
+| --- | --- |
+| `x1.40962.tar.gz` | `37a423f0bbb1cfdfdc22bc0ef2fab41218ae9453932f89603a1d18bcbec7675e` |
+| `x1.40962_static.tar.gz` | `bbe83893c0cb347f3b6fae497c11cde7bef42e1cd0a6fc7db3a961ca3e4f9266` |
+| `gfs.t00z.pgrb2.0p25.f000` | `ef8de6a32fbf68dbca76841f100c7dfa3c0f636dce83d151f423a837ba4129eb` |
+| `x1.40962.graph.info.part.8` | `f56e75e1f408b632fd5cd22ad05cc59fdbb54daf1e2f8f3d6298147a1e7f577b` |
+| `gas_init.nc` | `fc4b01f623fd4239882a4f41ddce1fac0c27d380b7cf769de96059fe23ff1c20` |
+| `gas_init_zero_NO2.nc` | `85f029409694fca4c824a823b012c8a7825a27a78fef8c7f7a547da9e31115c4` |
+| `inert.yaml` | `ab272d94e7de78ffafbb7d01492a3a194cab2660a6331baf397b25695a4eca8c` |
+
+The input records are in `global120/provenance/`. The run's
+`provenance/thompson-sha256.txt` identifies the four double-precision
+Thompson tables. The staging helper runs the build's `build_tables`
+once if the model directory lacks the tables. It rejects incomplete
+sets.
+
+| Build | Revision | SHA-256 of `atmosphere_model` |
+| --- | --- | --- |
+| `baseline` | `9d39cf50` | `c4d758291a2204080c63d16bf38a2a90abde4e85084a935e07a99aef6d69eb99` |
+| `model-final` | `55205919` | `74911d7964f3cff7cb20f849865fc2c7ff8cf596082c68b05b0db3f71ce845bf` |
+| `capture-final` with test doubles | `55205919` | `3cfbc71bd5823baa98c500e7ca0c8b2abb230771c6dc37df107c76a6031c55bc` |
+| `model-compat` | `5a281924` | `fe3f19c1ce381b719e257402f57017594760c56a8a8cd6b2f1b255bdcce78c43` |
+
+The first qualification (`qual-gf`) used the `gf2` development build before the
+commits. Its `provenance/source.patch` records the changes from
+`9d39cf50`. A clean rebuild from `55205919` produced a byte-for-byte
+identical production executable (`cmp`). Each build in the table has an
+empty `provenance/source.patch`. At the build of `5a281924` only
+these two plan documents had uncommitted changes.
+The disabled reference was `runs/baseline-1io`. The clean capture build
+regenerated all four Thompson tables and all eight rank files in
+`runs/capture-final`. They matched the baseline tables and the original
+`runs/capture2` rank files byte for byte. The regenerated `gf_columns.txt`
+also matched the tracked file byte for byte.
+
+### Review of the existing new Tiedtke pair
+
+For an additional one-hour regression test, `runs/nt-base` and
+`runs/nt-current` used the same 120-km inputs with new Tiedtke, YSU
+and both gas transports enabled. At `55205919`, replacing the scalar
+dry-air calculation with an elemental function changed some gas
+values by up to seven units in the last place. The largest relative
+change was `1.06e-15`. All other fields matched exactly.
+
+Commit `5a281924` restored the original scalar loop and confined the
+elemental calculation to Grell-Freitas. The one-hour repeat
+(`runs/nt-compat`) matched all 14 history variables and all 299
+restart variables, including gases, bit for bit against `nt-base`.
+The checks are in `logs/nt-compat.log` and `logs/nt-compat-pair.log`.
+The capture model substitutes a test double for the changed module.
+
+### C4 column verification
+
+The one-hour capture sampled calls 1, 3 and 5 on every rank, including
+inactive cells. The reader checked 122,886 column records for finite
+fields, valid signs, moist continuity and agreement with the activity
+mask. The largest face correction from moist to dry flux was 2.216%.
+`make_gf_fixtures.py` selects the strongest flux in each class, ranks
+mixed columns by the weaker updraft, and retains one inactive column.
+The five gas profiles are a surface pulse, an elevated pulse, a
+gradient, a uniform profile and exact zero.
+
+| Column | Rank / call / local cell | Substeps | Max error divided by peak initial value | Mass residual, one call | Mass residual, 1,000 calls |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Deep only | 1 / 5 / 4620 | 3 | 2.757e-16 | 1.734e-16 | 2.608e-16 |
+| Shallow only | 7 / 1 / 1133 | 1 | 1.379e-16 | 1.922e-16 | 4.409e-16 |
+| Combined | 0 / 5 / 150 | 1 | 2.757e-16 | 4.759e-16 | 1.189e-15 |
+| Strong downdraft | 7 / 3 / 2722 | 3 | 1.551e-16 | 3.013e-16 | 7.532e-16 |
+| Inactive | 0 / 1 / 2 | 1 | 0 | 0 | 0 |
+
+The 50-digit reference computes dry entrainment and layer budgets
+independently. Fortran reproduced the substeps and stayed within
+`1e-13` of each nonzero profile's initial peak. Permuting the gases
+was bitwise invariant. The inactive refresh cleared the preceding
+active operator. The zero species remained exactly zero.
+
+Before and after the compatibility fix, all 880 checks across 19
+Fortran test programs passed (`logs/unit-final.log` and
+`logs/unit-compat.log`). The eight Python test scripts passed, including
+73 synthetic scenarios for the global checker (`logs/py-compat.log`).
+The two eight-rank supercell tests in `check_transport_wiring.sh`
+confirmed the three-gas physics map and exclusion of bound H2O
+(`logs/wiring-compat.log`).
+
+### C4 global qualification
+
+The final run at `5a281924` passed **296 checks in 11 cases**, with
+no comparison omitted. The cases ran from 01:50:56 to 01:58:06 UTC
+on 2026-12-17 (December 16 local time). The results are in
+`qual-5a281924/summary.json`, `summary.md` and `checks/ledger.tsv`.
+The first run (`qual-gf`) passed the same 296 checks. Across the four
+completed integrations, every history and restart variable matched
+between the runs bit for bit (`logs/c4-repeat.log`). All 380 budget
+and census lines matched exactly.
+
+All cases used `convection_permitting` with three inert gases and no
+lightning or photolysis. The main runs took 30 steps of 720 s over
+six hours. The zero-gas run took five steps. Each step had one
+convection call and a fresh operator wherever gas transport was enabled.
+
+| Case | Checks | Result |
+| --- | ---: | --- |
+| `off` | 27 | All 16 history and 340 restart variables bitwise equal to the pre-C4 baseline |
+| `cu` | 74 | Convective transport alone changed NO and O3 |
+| `cu-zero` | 37 | NO2 exactly zero in every history record and the restart |
+| `cu-mynn` | 95 | Both NO and O3 differed from `off` and from `cu` by more than 0.001 relative somewhere |
+| Seven initialization tests | 63 | Each stopped before stepping, with its expected reason |
+
+The seven tests requested PBL transport alone, YSU with Grell-Freitas,
+deep closure 1, shallow closure 0, EDMF off, MYNN downdrafts on, and
+a 30-minute convection interval. Both transport runs preserved all 13
+non-gas history and 337 non-gas restart fields bitwise. The largest
+absolute deviation of uniform NO2 from `off` was `4.756e-24 kg/kg`.
+All monitored fields were finite and all gases passed the
+nonnegativity test.
+
+The two six-hour transport runs had identical plume counts. Over
+30 calls, 348,749 of 1,228,860 column visits had convection. Mixed
+columns contributed to two plume counts and one gas update. MYNN's
+heat limiter reversed the entire area on 11,637 visits (0.95% of
+all visits).
+
+| Columns | Minimum per step | Maximum per step | Sum over 30 steps |
+| --- | ---: | ---: | ---: |
+| Deep only | 244 | 986 | 24,439 |
+| Shallow only | 7,357 | 11,397 | 280,557 |
+| Both | 1,077 | 1,863 | 43,753 |
+| Inactive | 27,354 | 31,748 | 880,111 |
+| Positive MYNN updraft | 20,418 | 25,645 | 724,535 |
+| Reversed MYNN limiter | 223 | 437 | 11,637 |
+
+The table gives the maximum absolute global relative increment per
+step, maximum column mass residual and sum of absolute relative
+increments. They remained below the frozen limits of `1e-12`,
+`1e-12` and `1e-8`, respectively.
+
+| Case | Process | Gas | Max absolute relative increment | Max column residual | Accumulated residual |
+| --- | --- | --- | ---: | ---: | ---: |
+| cu | CU | qO3 | 1.55e-18 | 3.54e-16 | 1.33e-17 |
+| cu | CU | qNO2 | 4.49e-19 | 3.54e-16 | 5.82e-18 |
+| cu | CU | qNO | 3.52e-18 | 1.15e-15 | 3.41e-17 |
+| cu-zero | CU | qO3 | 8.86e-19 | 3.29e-16 | 2.29e-18 |
+| cu-zero | CU | qNO2 | 0.00e+00 | 0.00e+00 | 0.00e+00 |
+| cu-zero | CU | qNO | 3.13e-18 | 9.92e-16 | 7.36e-18 |
+| cu-mynn | PBL | qO3 | 2.17e-18 | 1.22e-15 | 2.14e-17 |
+| cu-mynn | PBL | qNO2 | 2.02e-19 | 2.22e-16 | 1.80e-18 |
+| cu-mynn | PBL | qNO | 5.49e-18 | 2.09e-15 | 4.63e-17 |
+| cu-mynn | CU | qO3 | 1.38e-18 | 3.57e-16 | 1.17e-17 |
+| cu-mynn | CU | qNO2 | 6.13e-19 | 3.38e-16 | 6.16e-18 |
+| cu-mynn | CU | qNO | 3.36e-18 | 1.18e-15 | 3.53e-17 |
+
+### Reproducing C4 on this Mac
+
+Run from the repository root with the staged inputs and pre-C4
+reference. The commands use the verified binaries above and create a
+fresh run directory. The eight binary capture files and the model
+outputs stay outside Git.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A/c4-dev"
+source "$data/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+case_root="$data/global120"
+run_root=$(mktemp -d "$data/replay.XXXXXXXX")
+model="$data/capture-final/build/atmosphere_model"
+source "$tests/cu_cases.sh"
+stage capture suite=convection_permitting duration=01:00:00
+(
+    export CHEMPAS_TEST_CU_GAS=capture CHEMPAS_TEST_CU_CAPTURE=1,3,5
+    run_model capture
+)
+python "$tests/columns/make_gf_fixtures.py" "$run_root/capture" "$run_root/gf_columns.txt"
+cmp "$tests/columns/gf_columns.txt" "$run_root/gf_columns.txt"
+"$tests/check_cu_gf.sh" "$case_root" "$run_root/qualification" \
+    "$data/model-compat/build/atmosphere_model" "$data/runs/baseline-1io"
+```
+
 ## Verification and completion criteria
 
 Reuse the shared `testing/chemistry_transport/` layout and checkers. Keep these
@@ -1714,5 +1953,3 @@ rank.
 - unsupported selections stop clearly at initialization;
 - every transported species has budget evidence;
 - the result manifest and the implementation commits are recorded here.
-
-No implementation or transport test results are claimed by this plan.

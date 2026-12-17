@@ -2,20 +2,18 @@
 
 [Plan](convective-transport.md) · branch `chempas-a-convect` · [CheMPAS-A #41](https://github.com/NCAR/CheMPAS-A/issues/41) · companion: [pbl-transport-code.md](https://github.com/broomfield-digital/CheMPAS-A/blob/chempas-a-pbl-complete/docs/plans/pbl-transport-code.md)
 
-Refreshed on 2026-12-15, after the merge of `chempas-a` (`c59bb862`). The shared
-foundation that the first version sketched is now code on `chempas-a`, so §5
-points to it rather than sketching it. Sections 6 and 7 cover the convective
-code. C2 and C3 have landed: §6.1 to §6.3, §6.5, §6.6 and §6.8 now show the
-code as C3 recorded it, and §7 the harness at C3 with the files planned for
-C4 to C6. The rest of §6 is still sketches. Sketches are proposals: names and
-signatures may change in review.
+Updated 2026-12-16 for C4. Sections 6 and 7 describe the two convective
+adapters, their supported PBL pairs and the tests. The
+[qualification record](convective-transport.md#c4-record) gives the
+measured results and the scope of C4. Cadence and reactive chemistry
+remain in C5 and C6.
 
 ## 1 · Legend
 
 ```mermaid
 flowchart LR
     E["⚪ ON chempas-a<br/>landed with PR #43<br/>(PBL gas transport)"]:::existing
-    C["🟢 ON chempas-a-convect · #41<br/>C2, C3 landed · C4 to C6 planned"]:::cu
+    C["🟢 ON chempas-a-convect · #41<br/>C2 through C4 implemented · C5 and C6 planned"]:::cu
     X["🟥 REJECTED AT INIT<br/>while gas transport is on"]:::bad
     classDef existing fill:#f3f4f6,stroke:#6b7280,color:#111827
     classDef cu fill:#dcfce7,stroke:#15803d,stroke-width:2px,color:#052e16
@@ -139,27 +137,21 @@ sequenceDiagram
 
 ## 6 · 🟢 Convective code
 
-C2 and C3 have landed ([C3 record](convective-transport.md#c3-record)).
-§6.1 to §6.3, §6.5, §6.6 and §6.8 show the code on `chempas-a-convect`, in
-excerpts, in place of the sketches the
-[C3 plan](convective-transport.md#c3-plan-new-tiedtke) superseded. §6.4 and
-§6.9 describe C2's operator and the planned cadence. §6.7 is still a sketch
-for C4.
+The [C3 record](convective-transport.md#c3-record) covers new Tiedtke.
+The [C4 record](convective-transport.md#c4-record) covers Grell-Freitas
+and MYNN. Both use the same closed-column operator.
 
 ### 6.1 Namelist option
 
 ```xml
-<!-- C3, landed · Registry.xml, nml_record "physics", after config_micm_pbl_transport -->
                 <nml_option name="config_micm_convective_transport" type="logical" default_value="false" in_defaults="false"
                      units="-"
-                     description="Transport every independently transported MICM gas by the active convection scheme's final updraft and downdraft, with compensating environmental motion: new Tiedtke (cu_ntiedtke) at the default config_conv_interval ('none': convection runs every model step), with one OpenMP thread. With config_convection_scheme = 'off' nothing is transported. Required for config_micm_pbl_transport with parameterized convection active. Unsupported configurations stop at initialization."
+                     description="Transport every independently transported MICM gas by the final convective plumes with compensating environmental motion. Select cu_ntiedtke or cu_grell_freitas (config_gfconv_closure_deep = 0, config_gfconv_closure_shallow = 8) with config_conv_interval = 'none' and one OpenMP thread. Convection off gives zero convective transport. Required for PBL gas transport with active parameterized convection. Unsupported configurations stop at initialization."
                      possible_values=".true. or .false."/>
 ```
 
-The sketch allowed any convection interval. C3 qualifies only the default,
-and the other intervals belong to C5. The option needs no restart field:
-the convection alarm rings at a restart's first step and rebuilds the
-operator (plan, Refresh 4). C5 checks restart.
+C3 and C4 qualify the default convection interval. C5 covers other
+intervals and tests the rebuild on the first step after restart.
 
 ### 6.2 Initialization gate
 
@@ -179,87 +171,38 @@ flowchart TD
     B -->|"no"| C{"convection_scheme"}
     C -->|"off"| Z3["supported · nothing transported"]:::cu
     C -->|"cu_ntiedtke"| I{"config_conv_interval = 'none'"}
-    C -->|"cu_grell_freitas"| F1["fatal · not qualified yet (C4)"]:::bad
+    C -->|"cu_grell_freitas"| G{"deep = 0 and shallow = 8"}
+    G -->|"yes"| I
+    G -->|"no"| F1["fatal · unsupported closure"]:::bad
     C -->|"any other"| F2["fatal · no adapter"]:::bad
     I -->|"no"| F4["fatal · interval not qualified (C5)"]:::bad
     I -->|"yes"| T{"OpenMP threads > 1"}
     T -->|"yes"| F3["fatal"]:::bad
-    T -->|"no"| OK1["C3: enabled · one updraft and one downdraft per column"]:::cu
+    T -->|"no"| OK1["enabled · one or two updrafts and one downdraft"]:::cu
     classDef existing fill:#f3f4f6,stroke:#6b7280,color:#111827
     classDef cu fill:#dcfce7,stroke:#15803d,stroke-width:2px,color:#052e16
     classDef bad fill:#fee2e2,stroke:#b91c1c,color:#450a0a
 ```
 
-```fortran
-! C3, landed · mpas_atmphys_cu_gas.F
- pure subroutine cu_gas_capability(convection_scheme,conv_interval,nthreads,supported,reason)
- character(len=*),intent(in):: convection_scheme,conv_interval
- integer,intent(in):: nthreads
- logical,intent(out):: supported
- character(len=*),intent(out):: reason
+`cu_gas_capability` checks the two Registry closure options for
+`cu_grell_freitas`. The separate `pbl_gas_capability` gate requires
+convective gas transport whenever a parameterized convection scheme and
+PBL gas transport are both active.
 
- supported = .false.
- reason    = ''
- select case(trim(convection_scheme))
-    case('off')
-       supported = .true.
-    case('cu_ntiedtke')
-       supported = .true.
-    case('cu_grell_freitas')
-       reason = 'convective MICM gas transport is not qualified yet for this convection scheme (#41); '// &
-                'use cu_ntiedtke'
-    case default
-       reason = 'no MICM gas adapter for this convection scheme; use cu_ntiedtke'
- end select
+| Convection | PBL gas transport | Configuration |
+| --- | --- | --- |
+| `cu_ntiedtke` | `bl_ysu` | C3 |
+| `cu_grell_freitas` | `bl_mynn` | C4 with `config_mynn_edmf = 1` and `config_mynn_edmf_dd = 0` |
 
- if(supported .and. trim(convection_scheme) /= 'off') then
-    if(trim(conv_interval) /= 'none') then
-       supported = .false.
-       reason    = 'convective MICM gas transport is not qualified yet at a convection interval other than the '// &
-                   'default (#41); set config_conv_interval = ''none'''
-    elseif(nthreads > 1) then
-       supported = .false.
-       reason    = 'OpenMP threading is not qualified for MICM gas transport; run with one thread'
-    endif
- endif
-
- end subroutine cu_gas_capability
-```
-
-The sketch's `pbl_scheme` and Grell-Freitas closure arguments are gone. The
-PBL pairing lives in `pbl_gas_capability`, and the closures wait for C4.
-
-The PBL side changed with it. With parameterized convection active,
-`pbl_gas_capability` supports an active PBL scheme only as YSU with new
-Tiedtke, and only when the gases are also convected. An unqualified pair is
-reported before the convective option, since the option would not make the
-pair supported:
-
-```fortran
-! C3, landed · mpas_atmphys_pbl_gas.F :: pbl_gas_capability (excerpt)
-    elseif(trim(convection_scheme) /= 'off' .and. &
-           .not.(trim(pbl_scheme) == 'bl_ysu' .and. trim(convection_scheme) == 'cu_ntiedtke')) then
-       supported = .false.
-       reason    = 'this PBL and convection scheme pair is not qualified yet for MICM gas transport (#41); '// &
-                   'use bl_ysu with cu_ntiedtke, or set config_convection_scheme = ''off'' '// &
-                   '(convection-resolving configurations)'
-    elseif(trim(convection_scheme) /= 'off' .and. .not.cu_transport) then
-       supported = .false.
-       reason    = 'parameterized convection is active but convective MICM gas transport is off; '// &
-                   'set config_micm_convective_transport = .true.'
-```
-
-The 120-km qualification stops four configurations at initialization, each
-with its full message and before any time step:
-- PBL transport without convective transport;
-- `bl_mynn` with new Tiedtke;
-- `cu_kain_fritsch`;
-- `config_conv_interval = '00:30:00'`.
+Either convection scheme can also transport gases with PBL gas transport
+off. With convection off the existing PBL settings still apply. The
+global tests check that rejected combinations, nondefault closures and an
+unqualified interval stop at initialization with the intended message.
 
 ### 6.3 Operator cache, store, stamp and age
 
 ```fortran
-! C3, landed · mpas_atmphys_cu_gas.F, module memory
+! C4 · mpas_atmphys_cu_gas.F, module memory (excerpt)
  logical,save:: enabled = .false.
  logical,dimension(:),allocatable,save:: mask_cache            ! (nCellsSolve)
  real(kind=RKIND),dimension(:,:,:),allocatable,save:: mu_cache ! (nVertLevels+1,nup,nCellsSolve) updraft flux
@@ -279,6 +222,8 @@ with its full message and before any time step:
  subroutine cu_gas_cache_store_column(iCell,Mu,Du,Nd,Dd,ok)
 !new Tiedtke: the adapter (cu_gas_ntiedtke_plumes, §6.8), then cu_gas_cache_store_column; keeps ktype and closures
  subroutine cu_gas_cache_store_ntiedtke_column(iCell,ktype,mfu,mfd,detru,detrd,qtu,qtd,qv,ok)
+!Grell-Freitas packs deep up, shallow up and deep down into the second dimension
+ subroutine cu_gas_cache_store_gf_column(iCell,flux,detrainment,water,qv,ok)
 !after the convection call: fatal unless every column was stored; keeps the census, stamps time and interval
  subroutine cu_gas_cache_refreshed(time_s,interval_s)
 !once per assembly before any cu_gas_apply: fatal if never refreshed or older than the interval; then age += 1
@@ -287,11 +232,12 @@ with its full message and before any time step:
  subroutine cu_gas_census(counts)
 ```
 
-Who calls them:
-- `driver_convection` calls `cu_gas_store_ntiedtke(its,ite)` after
-  `cu_ntiedtke`. It stores every owned column, with the `qv_p` the scheme
-  received. An invalid export stops the model and names the rank's local
-  cell.
+The driver and transport assembly use these entry points in order.
+
+- `driver_convection` checks `errflg` after new Tiedtke. It
+  stores every owned column through the selected adapter, including the
+  environmental `qv_p` that the scheme received. An invalid export
+  stops the model with both the local index and the global cell ID.
 - `physics_driver`, after the convection threads join, calls
   `if(cu_gas_enabled()) call cu_gas_cache_refreshed(xtime_s,dt_cu)`.
 - `tracer_transport_assemble_columns` calls `cu_gas_begin_step(dt)` and
@@ -300,9 +246,10 @@ Who calls them:
   over ranks:
   `[transport] census CU t=... refresh=... columns=... deep=... shallow=... midlevel=... closed=...`.
 
-The landed store takes detrainment, not entrainment, and computes the
-entrainment itself. Unlike the sketch, it decides a column's activity from a
-valid export only, since an invalid export may hold a NaN.
+The store derives entrainment by continuity and marks a column active
+only after validating its fluxes. In the Grell-Freitas census a mixed
+column counts toward both deep and shallow. The species budget counts
+each active column once. Thus `both = deep + shallow - active`.
 
 ### 6.4 Plume, environment and faces
 
@@ -429,31 +376,60 @@ by running the patched scheme offline, and on the captured columns):
 
 ### 6.7 Grell-Freitas export (C4)
 
-```fortran
-! ⚪ module_cu_gf.mpas.F:1222 (deep; shallow at :4592), normalized updraft continuity on cup levels
-          zuo(i,k)=zuo(i,k-1)+up_massentro(i,k-1)-up_massdetro(i,k-1)
-! ⚪ module_cu_gf.mpas.F:3721, final scale-aware cloud-base mass flux
-         xmb(i)=sig(i)*xmb_ave(i)
-```
+The in-tree `module_cu_gf.mpas.F` returns an optional array of
+`gf_gas_level`. Its axes are level, plume, cell and tile row.
+The driver allocates it only when convective gas transport is enabled.
+Each call starts with zero flux, detrainment and water.
 
-```fortran
-! 🟢 C4 · CUP_gf, after the final closure and xmb; the same block in CUP_gf_sh without downdrafts.
-!Physical flux = xmb · normalized profile; downdraft also × edto. Moist air on GF's cup levels: stagger and
-!units to be verified against GF's own tendency assembly before converting (§6.8).
- do i = its, itf
-    if(ierr(i) /= 0) cycle
-    do k = kts, ktf
-       cuop_mu(i,k) = xmb(i)*zuo(i,k)
-       cuop_nd(i,k) = xmb(i)*edto(i)*zdo(i,k)
-       cuop_du(i,k) = xmb(i)*up_massdetro(i,k)
-       cuop_dd(i,k) = xmb(i)*edto(i)*dd_massdetro(i,k)
-    enddo
- enddo
-!entrainment from continuity in the adapter (§6.4); WRF-Chem ctrans_gf (cup_up_tracer_gf, cup_dd_tracer_gf) is the
-!reference for which cup level each quantity sits on.
-```
+| Plume | Moist mass flux across face k | Where the plume ends |
+| --- | --- | --- |
+| Deep up | `xmb * zuo(k)` after the ensemble closure and scale factor | All incoming air detrains in `ktop` |
+| Shallow up | `xmb_out * zuo(k)` after both temperature bounds and the moisture limit | All incoming air detrains in its own `ktop` |
+| Deep down | `xmb * edto * zdo(k)` from `jmin` down to face 2 | All air from face 2 detrains in layer 1 |
 
-### 6.8 Moist to dry
+The scheme advances its normalized upward flux from k to k+1 with
+entrainment and detrainment in layer k. Cup level k therefore lies at
+the lower face of model layer k. The first internal face takes gas from
+layer 1. The terminal top and ground faces are closed. The downdraft
+starts from environmental gas in `jmin`. The adapter keeps both
+updrafts separate throughout an update.
+
+`neg_check` applies two additional factors to deep heat and moisture
+feedback. The export uses their product on the deep updraft and
+downdraft fluxes and detrainment, then honors the same final `cuten`
+mask as the scheme. Shallow feedback is independent. `xmb_total` alone
+misses these limits.
+
+Grell-Freitas supplies water mixing ratios, including condensate in
+`qco` and vapor in `qrcdo`. The dry fraction is `1/(1+water)`
+on each carrying face, including a fraction of one at zero water.
+The adapter first checks moist continuity, then uses the same dry
+continuity calculation as new Tiedtke. In the direction of travel,
+`E = max(E_m/(1+qv), F_out - F_in + D_m/(1+water_detrained))`,
+where F is dry flux. Detrained air has the departing plume's water, or
+the incoming plume's water at its end. The independent decimal reference
+computes E directly. Production computes dry detrainment and recovers E
+with `cu_gas_operator`.
+
+#### MYNN updrafts in the coupled case
+
+The pinned MYNN scheme launches updrafts based on virtual heat flux.
+A moist surface can have positive virtual heat flux and negative sensible
+heat flux. At a nonzero first-face flux the heat limiter then multiplies
+the whole plume area by a negative factor. The gas adapter recognizes this
+case only under surface cooling and positive moisture flux, with finite,
+nonpositive velocities throughout, negative flux at the first internal
+face, a closed top and zero exported mixing fractions. It counts the
+column as `reversed` and transports no gas by that updraft. Local
+diffusion remains active wherever the scheme supplies exchange. Mixed
+signs and invalid plume data still fail validation. The host meteorology
+retains the scheme's signed fields.
+
+Each budget step logs counts of positive and reversed MYNN updraft
+columns. The coupled run requires actual positive updrafts every step.
+PBL transport precedes the convective update.
+
+### 6.8 New Tiedtke moist to dry
 
 `cu_gas_ntiedtke_plumes` turns one column of new Tiedtke's moist exports into
 the dry plumes that `cu_gas_operator` takes (§6.4). It converts face by face,
@@ -543,8 +519,7 @@ flowchart LR
 
 ## 7 · Verification harness
 
-The harness is on `chempas-a-pbl-complete` under `testing/chemistry_transport/`.
-C2 copies it here without `results/`. What convection reuses, and what it adds:
+The shared harness lives in `testing/chemistry_transport/` on this branch.
 
 ```text
 testing/chemistry_transport/
@@ -556,17 +531,21 @@ testing/chemistry_transport/
 ├── qualification_record.py              ⚪ provenance and manifests
 ├── model_doubles/
 │   ├── mpas_atmphys_pbl_gas.F           ⚪
-│   └── mpas_atmphys_cu_gas.F            🟢 C2: source / plume / off modes; C3: capture of new Tiedtke's raw exports
+│   └── mpas_atmphys_cu_gas.F            🟢 C2: source / plume / off modes; C3/C4 capture of raw scheme exports
 ├── columns/
 │   ├── diffusion_*.txt                  ⚪
 │   ├── plume_*.txt                      🟢 C2: hand plume cases, exact rational references
 │   ├── ntiedtke_*.txt                   🟢 C3: seven captured new Tiedtke columns, references, cuctracer cross-check
-│   ├── ntiedtke_reference.py            🟢 C3: capture reader, adapter, decimal reference, one-step variants
+│   ├── plume_reference.py               🟢 shared 50-digit layer budget and gas profiles
+│   ├── make_gf_fixtures.py, gf_columns.txt  🟢 C4 five captured columns with independent profiles
+│   ├── ntiedtke_reference.py            🟢 C3 capture reader, adapter, one-step variants
 │   ├── make_ntiedtke_fixtures.py        🟢 C3: the seven fixtures from the captures
 │   └── make_cuctracer_hand.py, cuctracer_hand.txt   🟢 C3: hand columns for cuctracer's other branches
 ├── unit/
 │   ├── test_pbl_edmf.F90 …              ⚪
 │   ├── test_cu_gas.F90                  🟢 C2/C3: operator, held operator, new Tiedtke's adapter and store, capability
+│   ├── test_cu_gf_export.F90            🟢 C4 real scheme, masks, levels, limits and passive export
+│   ├── test_cu_gf_column.F90            🟢 C4 captured operators, census and 1000-call budgets
 │   ├── ntiedtke_column.F90              🟢 C3: synthetic columns through the wrapper and cu_ntiedtke_run
 │   ├── test_cu_ntiedtke_export.F90      🟢 C3: the patched scheme's exports, passive and consistent, through the wrapper; the adapter on them
 │   ├── test_cu_ntiedtke_column.F90      🟢 C3: the stored operator on the captured fixtures vs. their references
@@ -581,7 +560,10 @@ testing/chemistry_transport/
 ├── cu_cases.sh                          🟢 C3: shared helpers that stage and run the 120-km cases
 ├── check_cu_ntiedtke.{sh,py}            🟢 C3: eight cases: off vs. the base run, cu, cu-zero, cu-ysu, four gates
 ├── test_check_cu_ntiedtke.py            🟢 C3: the checker's self-test in the test_*.py sweep
-├── check_cu_gf.sh                       🟢 C4 (planned): deep/shallow/combined, MYNN EDMF
+├── cu_qualification.sh                 🟢 shared case checks, including the baseline
+├── cu_qualification_report.py          🟢 ledger, summaries and plume counts
+├── test_gf_reference.py                🟢 C4 reproduce the five references
+├── check_cu_gf.sh                      🟢 C4 Grell-Freitas, MYNN EDMF and seven gates
 ├── check_cu_{intervals,restart,mpi,chemistry_intervals}.sh   🟢 C5 (planned)
 └── run_cu_qualification.sh              🟢 C6 (planned)
 ```
