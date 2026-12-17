@@ -37,16 +37,29 @@ def peak(group, name, value, where):
 
 def check_layout(directory):
     files = nr.capture_files(directory)
-    require(list(files) == list(range(8)), "expected one file per rank")
+    expected = {f"cu_capture.{rank:04d}.bin" for rank in range(8)}
+    require({p.name for p in directory.glob("cu_capture.*.bin")} == expected, "expected one file per rank")
+    census = [dict(t=t * DT, **dict.fromkeys(measure.TYPES.values(), 0)) for t in range(CALLS)]
+    pressure_error = 0.
     for path in files.values():
         calls = []
         for ordinal, time, nz, records in nr.blocks(path):
             calls.append(ordinal)
-            require(nz == NZ and time == (ordinal - 1) * DT, f"{path} wrong grid or time at {ordinal}")
+            require(1 <= ordinal <= CALLS and nz == NZ and time == (ordinal - 1) * DT,
+                    f"{path} wrong grid or time at {ordinal}")
             ids = records["iCell"]
             require(np.all(ids > 0) and len(np.unique(ids)) == len(ids), f"{path} invalid cells at {ordinal}")
+            for ktype, label in measure.TYPES.items():
+                census[ordinal - 1][label] += int(np.count_nonzero(records["ktype"] == ktype))
+            v = records["v"]
+            moist = v[:, nr.FIELDS.index("m_d")] * (1 + v[:, nr.FIELDS.index("qv")])
+            require(np.isfinite(moist).all() and (moist > 0).all(), f"{path} invalid mass at {ordinal}")
+            error = np.abs(-np.diff(records["p"], axis=1) / (nr.GRAVITY * moist) - 1)
+            require((error <= limits.MASS_RESID_PER_CALL).all(), f"{path} inconsistent dry mass at {ordinal}")
+            pressure_error = max(pressure_error, float(error.max(initial=0.)))
         require(calls == list(range(1, CALLS + 1)), f"{path} incomplete or unordered capture")
-    return {path.name: sha256(path) for path in files.values()}
+    return dict(sha256={path.name: sha256(path) for path in files.values()},
+                census=census, max_pressure_mass_error=pressure_error)
 
 
 def inspect_column(c, report):
@@ -73,8 +86,10 @@ def inspect_column(c, report):
         report["outside"].append(dict(where, k=k, distance=distance, ratio=amount / where["largest_flux"]))
     for plume, weak, raw, weighted in rec["faces"]:
         key = "below_1e-10" if weak else "at_or_above_1e-10"
+        report["faces"][key] += 1
         for metric, value in (("raw", raw), ("weighted", weighted)):
             peak(report["humidity"], key + "_" + metric, value, dict(where, plume=plume))
+            report["faces"][key + "_" + metric + "_above_one_percent"] += int(value > measure.LINE)
     for plume, terms in rec["reconcile"].items():
         for label, value in terms.items():
             peak(report["humidity"], "reconciled_" + label, value, dict(where, plume=plume))
@@ -150,7 +165,7 @@ def compare(records, report, q0):
 
 
 def review(columns, batch=1024):
-    report = dict(counts=Counter(), outside=[], humidity={}, tendencies={}, pulses={})
+    report = dict(counts=Counter(), outside=[], faces=Counter(), humidity={}, tendencies={}, pulses={})
     records = []
     q0 = nr.species(NZ)
     for c in columns:
@@ -178,11 +193,11 @@ def main():
     args = parser.parse_args()
     if args.json.exists():
         parser.error("use a new JSON path")
-    hashes = check_layout(args.capture)
+    layout = check_layout(args.capture)
     report = review(nr.iter_capture(args.capture, DT))
     require(all(report["counts"][kind] for kind in (*measure.TYPES.values(), "downdrafts")),
             "capture missing a required plume population")
-    report["sha256"] = hashes
+    report.update(layout)
     with args.json.open("x") as out:
         json.dump(report, out, indent=2, sort_keys=True, allow_nan=False)
         out.write("\n")
