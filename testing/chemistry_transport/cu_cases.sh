@@ -31,7 +31,7 @@ stage() {
     #   ranks          MPI tasks (1, 2, 4 or 8), partition defaults to the case's file for that size
     #   partition      alternate partition file for the requested ranks
     #   history        standard (default), cadence (also cell IDs), native (tendencies every step)
-    #                  or reactive (scalars and dry mass every step)
+    #                  reactive (scalars and dry mass every step) or day (same fields every 6 h)
     #   model          atmosphere_model (default $model)
     # The case directory is made only after the options are checked.
     if (( $# < 1 )) || [[ -z $1 ]]; then
@@ -87,9 +87,11 @@ chemistry = int(options.get('chemistry_interval', '0'))
 if chemistry < 0:
     sys.exit('stage: chemistry_interval must be nonnegative')
 history = options.get('history', 'standard')
-if history not in ('standard', 'cadence', 'native', 'reactive'):
+if history not in ('standard', 'cadence', 'native', 'reactive', 'day'):
     sys.exit(f'stage: unknown history selection: {history}')
 output_interval = '00:12:00' if history in ('native', 'reactive') else '1:00:00'
+if history == 'day':
+    output_interval = '06:00:00'
 mechanisms = {'inert': 'inert.yaml', 'lnox': 'lnox_o3.yaml', 'chapman': 'chapman_nox.yaml'}
 kind = options.get('chemistry', 'inert')
 if kind not in mechanisms:
@@ -274,9 +276,9 @@ run.mkdir()
 </streams>
 ''')
 fields = ['xtime', 'scalars', 'rainc', 'rainnc', 'theta', 'rho']
-if history in ('cadence', 'reactive'):
+if history in ('cadence', 'reactive', 'day'):
     fields.append('indexToCellID')
-    if history == 'reactive':
+    if history in ('reactive', 'day'):
         fields += ['areaCell', 'zgrid', 'zz', 'rho_zz']
 elif history == 'native':
     fields = ['xtime', 'rthcuten', 'rqvcuten', 'rainc', 'indexToCellID']
