@@ -118,7 +118,14 @@ zero. For a new mechanism, check the reaction invariants
 separately from the PBL and CU budgets. A closed transport budget alone
 cannot detect a change in gas mass inside chemistry.
 
+For new Tiedtke the [C7 review](plans/convective-transport.md#c7-record)
+retains plume-specific dry fractions, the source-layer fraction where
+plume water was unset, and detrainment only where plume flux touches a
+layer. Each plume has its own upwind compensating motion. Opposing
+plumes therefore mix across the interface even when their mass fluxes
+cancel. This choice matters particularly for sharp tracer gradients.
+
 Qualification covers numerical behavior on the 120 km global case with
-GCC/gfortran and MPI. The [new Tiedtke conventions under review](plans/convective-transport.md#decisions-awaiting-the-users-confirmation)
-still apply. Physical validation against observations, Clang/Flang, threaded
-execution, scavenging, deposition and aerosol transport are outside this record.
+GCC/gfortran and MPI. Physical validation against observations, Clang/Flang,
+threaded execution, scavenging, deposition and aerosol transport are
+outside this record.

@@ -1,11 +1,12 @@
 # Implementation plan: convective transport of MICM tracers
 
+See the [user guide and supported settings](../convective-transport.md).
+The [C7 review](#c7-record) addresses the new Tiedtke modeling questions.
 The [C6 record](#c6-record) covers coupled LNOx and Chapman/NOx on
-the 120-km global case. See the [user guide and supported settings](../convective-transport.md)
-and the [per-gas results](convective-transport-c6.csv). Earlier records
+the 120-km global case with [per-gas results](convective-transport-c6.csv).
+Earlier records
 cover [new Tiedtke with YSU](#c3-record), [Grell-Freitas with MYNN
 updraft EDMF](#c4-record) and [cadence, restart and MPI](#c5-record).
-The [C3 questions](#decisions-awaiting-the-users-confirmation) remain open.
 
 The plan was refreshed on 2026-12-15, after `chempas-a` gained the PBL gas transport (#40,
 PR #43) and was merged into this branch. The [refresh](#refresh-2026-12-15)
@@ -342,9 +343,8 @@ Requirements kept from the original plan:
   - Two adapter rules were amended from captured data: zero plume water on
     a face with flux, and detrainment exported outside the plume. The
     executor of the plan (Claude) amended both and accepted the humidity
-    terms above 1 percent. These three decisions, and the compensation of
-    downdrafts as an open design question, await the user's confirmation
-    ([Decisions awaiting the user's confirmation](#decisions-awaiting-the-users-confirmation)).
+    terms above 1 percent. [C7](#c7-record) reviews those three decisions
+    and the compensation of downdrafts.
   - Evidence (GCC, Orion), with run data in `~/Data/CheMPAS-A/c3-dev/`:
     - the 120-km qualification after the review's fixes, all eight cases
       PASS (186 checks), in `qual-3af10ea`, with the production model
@@ -396,6 +396,8 @@ Requirements kept from the original plan:
 - [x] C6 coupled reactive qualification completed on this branch on
   2026-12-16. Both pairs passed the [eight-rank GCC runs](#c6-record).
   The [user guide](../convective-transport.md) lists supported settings.
+- [x] C7 completed on 2026-12-16. The [new Tiedtke review](#c7-record)
+  covers all 30 calls and the four modeling choices from C3.
 - [ ] Close [NCAR #41](https://github.com/NCAR/CheMPAS-A/issues/41).
   The upstream branch predates these changes. The issue also lists
   Clang/Flang, which the refreshed qualification plan defers.
@@ -1394,8 +1396,8 @@ constraint is to stop and report a real column that the adapter rejects, and
 to change no rule to pass. The second amendment is exactly such a case: the
 rule was changed and the run made again under the user's instruction to work
 through to completion. The final review checked both readings against
-`cu_ntiedtke.F90`. The user's confirmation of both is pending
-([Decisions awaiting the user's confirmation](#decisions-awaiting-the-users-confirmation)).
+`cu_ntiedtke.F90`. See the [C7 review](#c7-record) for a second capture
+and a trace through the scheme.
 
 1. **Zero plume water on a face with flux** (`5cc846f8`, `dcb601c8`).
    - **The scheme.** `cuascn` zeroes the updraft's water at the lowest half
@@ -1415,7 +1417,7 @@ through to completion. The final review checked both readings against
      `jk >= kctop-1`, and its own tendencies read it only there. A value
      above that level is never revised or read by the scheme, and a layer
      with no flux on either face has no mass to detrain. Where such a value
-     comes from is not established: `cumastrn` calls `cuascn` once (`:618`),
+     comes from was unclear at C3. `cumastrn` calls `cuascn` once (`:618`),
      and `cuascn` zeroes `pmfude_rate` on entry (`:2028`).
      `cuctracer` also copies the rate only for `jk >= kctop-1`. The scheme
      clears the downdraft's rate itself where no flux enters a layer from
@@ -1610,7 +1612,7 @@ before Task 9. Three terms are larger than 1 percent: the face statistic
 on weak mid-level faces, the tendency against the environment-only form in a
 weak mid-level column, and the tendency against no conversion. The executor
 of the plan (Claude) accepted them at that gate, for the reasons given below
-the table, and went on. The user has not yet confirmed it. As measured:
+the table, and went on. C7 extends this measurement to all 30 calls.
 
 | Term | Largest | Below 1 % |
 | --- | --- | --- |
@@ -1629,11 +1631,11 @@ the table, and went on. The user has not yet confirmed it. As measured:
   specific humidity of the air. At the deep and shallow median it is 1.1 to
   1.6 %; at the largest, 1.8 to 2.5 %. These are the values as measured.
 
-### Decisions awaiting the user's confirmation
+### Modeling questions at C3
 
 The executor of the plan (Claude) took the first three during the stage. The
-final review found them sound against the scheme's source. The user has not
-confirmed any of them yet.
+final review found them sound against the scheme's source. The [C7
+review](#c7-record) records the choices retained for this implementation.
 
 1. **The zero plume-water rule**
    ([Two rules amended](#two-rules-amended-from-captured-data), 1). A face
@@ -1650,8 +1652,8 @@ confirmed any of them yet.
    larger than 1 percent were accepted, and the stage went on to its
    qualification.
 
-A separate open design question, not a decision taken: **the compensation
-of downdrafts**. Production compensates each plume upwind. `cuctracer`, and
+The fourth question concerned **the compensation of downdrafts**.
+Production compensates each plume upwind. `cuctracer`, and
 the scheme's own heat and moisture transport, compensate with the net flux
 with the layer above. It is the largest difference from `cuctracer`
 ([Measurements against cuctracer](#measurements-against-cuctracer)). This
@@ -1701,7 +1703,7 @@ describe the faces, limiters and dry-air conversion.
 - This treatment of the heat limiter and the dry conversion are
   modeling choices. The tests establish numerical behavior and
   conservation. Physical validation against observations, the
-  [C3 questions](#decisions-awaiting-the-users-confirmation), C5
+  [C3 questions](#modeling-questions-at-c3), C5
   cadence and restart comparisons, and C6 reactive chemistry remain
   separate. Scavenging and wet deposition remain out of scope.
 
@@ -2311,10 +2313,223 @@ CHEMPAS_RI_SET=cu "$tests/check_realized_increment.sh" "$baseline" \
     "$work/realized" "$work/double/build/atmosphere_model"
 ```
 
-This numerical qualification leaves the [C3 modeling questions](#decisions-awaiting-the-users-confirmation)
-open. It includes no comparison with observations, threaded execution
+The [C3 modeling questions](#modeling-questions-at-c3) were outside C6.
+The qualification includes no comparison with observations, threaded execution
 or Clang/Flang run. The branch under qualification is the Broomfield
 Digital fork. The NCAR branch and issue have a separate integration status.
+
+## C7 record
+
+### New Tiedtke modeling choices
+
+The [four questions from C3](#modeling-questions-at-c3) were reviewed
+against the pinned scheme, a fresh six-hour capture and the shared plume
+kernel. **Retain the existing operator for the tested configurations.**
+The choices below are implementation judgments. Their physical effects
+remain open to comparison with observations.
+
+The Mac capture used the [C6 test double](#evidence-and-reproduction),
+eight ranks, `config_dt = 720` and all 30 calls. The
+[review results](convective-transport-c7.json) include the capture hashes,
+per-call census, extrema and locations. There were 80,345 deep, 315,106
+shallow and 339,185 midlevel columns, counting a cell anew on each call.
+The 734,636 records all passed the adapter and continuity checks with
+zero closures. The maximum relative difference between `Δp/g` and
+`m_d (1 + qv)` was `1.96e-14` or less. The type counts agree at every
+call with the first six hours of the C8 coupled LNOx run. C3 on Orion
+had 734,781 records. The two machines selected different fixture values.
+All 88 Fortran checks passed on the seven newly selected columns,
+including agreement with the 50-digit reference and mass conservation
+after 1,000 steps. The original fixtures remain in the repository.
+
+1. **Use the source layer's dry fraction when plume water is unset.**
+   The only zero-water faces carrying mass were at export index 1 of
+   every midlevel updraft. `cuascn` clears that water before these
+   columns become convective. The subsequent subcloud ramp supplies
+   mass flux there. Using `1/(1 + qv)` represents the incoming
+   environmental air. Interpreting the zero as completely dry air
+   would increase dry mass flux on that face by up to 2.09%.
+2. **Drop detached detrainment before closing the plume.** The only two
+   cases were in the second layer above the final updraft top. No
+   mass entered either layer through a plume face. A diagnostic build
+   traced the rates after `cuascn`, just before `cuflxn` and immediately
+   after it. Both columns left ascent as type 1. The cloud-depth test
+   changed them to type 2. Scaling reached the incoming face at
+   `kctop - 1` and left the rate at `kctop - 2` unchanged. Then
+   `cuflxn` zeroed the flux above the final top. The detached rate
+   survived unchanged. Its recipient layer lies outside the final
+   cloud. Continue checking for other locations in offline captures.
+   Production has no counter for the dropped terms.
+3. **Keep the plume-specific moisture conversion and dry continuity
+   adjustment.** The one-percent findings below measure differences
+   between alternative descriptions of air crossing a face. Removing
+   the conversion would mix total-air fluxes with dry mixing ratios.
+   Replacing plume water with environmental water would lose the
+   distinction between plume and source air.
+4. **Keep upwind compensation for each plume.** It preserves the
+   individual exchanges assumed by the shared PBL and CU kernel and
+   its nonnegative substep construction. The choice adds mixing when
+   plumes oppose each other. The magnitude below warrants particular
+   attention for tracers with sharp vertical gradients.
+
+The two diagnostic calls reproduced the original captured bytes on
+all eight ranks. Fluxes and rates in the table are in kg m⁻² s⁻¹.
+The outgoing updraft flux at these layers was zero throughout.
+Layer numbers count upward from the ground.
+
+| Call | Rank and local cell | Layer | Detached rate | Incoming after ascent | Incoming after scaling | Incoming after final mask |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 13 | 5, 135 | 20 | 0.156234 | 0.156234 | 0.033650 | 0 |
+| 16 | 5, 987 | 16 | 0.132879 | 0.132879 | 0.323972 | 0 |
+
+### Moisture sensitivity across all calls
+
+The face statistic is `abs(f (1 + qv) − 1)` for dry fraction `f`
+and source-layer mixing ratio `qv`. Its weighted form multiplies by
+the face's moist flux magnitude divided by the largest in that column.
+The wider sample found one above-threshold face in the stronger group
+that the C3 sample missed. It was a deep updraft on call 20, rank 4,
+cell 2852 at export index 17. Its weighted departure was 0.512%.
+The maximum reconciliation terms relative to peak moist flux were
+0.721% for detrainment and 0.475% for entrainment.
+
+| Moist flux magnitude (kg m⁻² s⁻¹) | Faces | Raw above 1% | Largest raw | Largest weighted |
+| --- | ---: | ---: | ---: | ---: |
+| At least 1e-10 | 9,923,397 | 1 | 1.048% | 0.929% |
+| Below 1e-10 | 2,223,250 | 9,747 | 1.959% | 0.772% |
+
+For tendencies the statistic is
+`Σ m_d |R_variant − R_reference| / Σ m_d |R_reference|` at the
+initial profile. The three profiles put gas in the lowest two layers,
+in layer 9 alone or in a linear gradient. Reference tendencies of zero
+remained zero and are excluded from ratios. Replacing plume fractions
+with environmental fractions exceeded 1% in four bottom-profile
+midlevel columns, all with peak updraft below `1e-9` kg m⁻² s⁻¹.
+The largest difference was 1.305%, falling to 0.918% in the remaining
+midlevel group. The corresponding maxima were 0.723% deep and 0.516%
+shallow. Misreading specific water as a mixing ratio changed tendencies
+by at most 0.096%. Omitting conversion altogether changed them by up to
+2.60%. The one-percent reporting criterion remains in force.
+
+### Compensation and bounds
+
+At one interface write `M` and `N` for the nonnegative magnitudes of
+the updraft and downdraft dry fluxes, and `a` and `b` for the gas mixing
+ratios above and below. Upward flux is positive. The compensation is
+`−M a + N b`. Changing only the compensation to the form used by
+Laura Fowler's `cuctracer` gives `(N − M) a`. A third choice uses the
+net flux upwind, substituting `b` where `N > M`. The production flux
+minus that last choice is `min(M,N) (b − a)`. Its contribution to
+the tendency of half the mass-weighted sum of squared mixing ratios
+is `−min(M,N) (b − a)²` at this face.
+
+None of the 87,788 downdraft columns had a face with `N > M`, so the
+two net choices agreed here. Each column was tested with a unit pulse
+in each of 55 layers for all three rules, holding the dry plumes and
+production substep count fixed. The full-step response matrix is the
+substep matrix raised to that count. All 4,828,340 pulses per rule
+stayed within the bounds tolerance. The largest relative mass error
+was `7.78e-16` or less and the uniform error at most `8.89e-16`.
+The differences in initial tendencies are much larger.
+
+| Downdraft group | Columns | Bottom | Layer 9 | Gradient |
+| --- | ---: | ---: | ---: | ---: |
+| Deep | 59,031 | 27.05 / 40.57 | 65.75 / 92.07 | 2.89 / 9.41 |
+| Shallow | 20,515 | 16.80 / 40.49 | 42.48 / 93.49 | 6.02 / 10.97 |
+| Midlevel | 8,242 | 16.42 / 45.05 | 28.80 / 83.63 | 6.18 / 12.07 |
+
+Each entry gives the aggregate and maximum relative tendency difference
+in percent for net versus per-plume compensation. The aggregate divides
+summed numerators by summed denominators over columns with nonzero
+reference, without horizontal area weighting. These ratios describe
+the isolated operator on prescribed gradients. They cannot predict a
+percentage change in the atmospheric gas burden.
+
+A hand test also covers opposing flow outside this sample. For three
+unit-mass layers, `M = 0.25`, `N = 1` on both interior faces, a middle
+pulse `[0,1,0]` and a 0.5 s step, compensation from above gives
+`[−0.375,1.375,0]`. Net upwind gives `[0,0.625,0.375]` and per-plume
+upwind gives `[0.125,0.375,0.5]`. All conserve mass. The comparison
+isolates a single switch. The full `cuctracer` has its own gate,
+fluxes and limiting rules.
+
+The study uses `199ea916` for the switches, `f449f69e` for the dry-mass
+and face-count checks and `ebf4fc24` for the isolated trace build.
+
+### Reproducing C7 on this Mac
+
+Use the C6 test-double build and C4 global case. Start in the repository
+root in Bash. The first block rechecks the archived capture. The fresh
+commands below use the same variables.
+
+```bash
+set -e
+data="$HOME/Data/CheMPAS-A"
+source "$data/c6-dev/environment.sh"
+tests="$PWD/testing/chemistry_transport"
+double="$data/c6-dev/double/build"
+archive="$data/c7-dev/runs/capture"
+work=$(mktemp -d "$data/c7-dev/recheck.XXXXXXXX")
+(cd "$archive" && sha256sum --check --quiet staging.txt && sha256sum --check --quiet capture.txt)
+OPENBLAS_NUM_THREADS=1 python "$tests/review_cu_ntiedtke.py" "$archive" --json "$work/review.json"
+cmp "$work/review.json" docs/plans/convective-transport-c7.json
+```
+
+For a fresh capture and the separate trace, allow space for the MPI
+streams, two histories and a private copy of the build.
+
+```bash
+source "$tests/cu_cases.sh"
+case_root="$data/c4-dev/global120"
+run_root="$work"
+model="$double/atmosphere_model"
+unset CHEMPAS_TEST_PBL_GAS
+export CHEMPAS_TEST_CU_GAS=capture
+stage capture suite=mesoscale_reference duration=06:00:00 history=day restart_interval=none ranks=8
+export CHEMPAS_TEST_CU_CAPTURE=$(seq -s, 1 30)
+run_model capture
+OPENBLAS_NUM_THREADS=1 python "$tests/review_cu_ntiedtke.py" "$work/capture" --json "$work/fresh.json"
+"$tests/build_cu_trace.sh" "$double" "$work/trace-build"
+model="$work/trace-build/atmosphere_model"
+stage trace suite=mesoscale_reference duration=03:12:00 history=day restart_interval=none ranks=8
+export CHEMPAS_TEST_CU_CAPTURE=13,16
+run_model trace
+unset CHEMPAS_TEST_CU_GAS CHEMPAS_TEST_CU_CAPTURE
+grep 'C7 ' "$work/trace/run.out"
+```
+
+Read the two selected calls and reconstruct the original three-call
+sample with the repository's binary layout. The comparison requires
+matching exports on all eight ranks.
+
+```bash
+PYTHONPATH="$tests" python - "$work" <<'PY'
+from pathlib import Path
+import sys
+import numpy as np
+from measure_cu_ntiedtke import nr
+
+root = Path(sys.argv[1])
+(root / "subset").mkdir()
+for p in nr.capture_files(root / "capture").values():
+    trace = bytearray()
+    with (root / "subset" / p.name).open("xb") as out:
+        for i, t, nz, columns in nr.blocks(p):
+            head = np.array([(i, nz, len(columns), t)], dtype=nr.HEADER).tobytes()
+            if i in (13, 16):
+                trace.extend(head + columns.tobytes())
+            if i in (6, 18, 30):
+                out.write(head + columns.tobytes())
+    assert trace == (root / "trace" / p.name).read_bytes()
+PY
+python "$tests/columns/make_ntiedtke_fixtures.py" "$work/subset" "$work/fixtures" --all-calls "$work/capture"
+(cd "$double" && CHEMPAS_UNIT_COLUMNS="$work/fixtures" testing/chemistry_transport/unit/run_unit_tests.sh test_cu_ntiedtke_column)
+python "$tests/measure_cu_ntiedtke.py" "$work/subset" --measure --json "$work/measure.json"
+```
+
+The last command returns 1 for findings. Inspect the list in the JSON.
+The Mac replay had 14 flags, all for the three humidity sensitivities
+discussed above. The C3 Orion record has its own capture and extrema.
 
 ## Verification and completion criteria
 
