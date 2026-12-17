@@ -345,9 +345,9 @@ def gf_populations(r, census, rows):
     return populations
 
 
-def check_budget_lines(r, text, process, steps, gf, refreshes=None):
+def check_budget_lines(r, text, process, steps, gf, refreshes=None, ngases=NGASES):
     """The per-step budget of one process and, for CU, the plume census (see the module docstring)."""
-    argv = ["-", "--process", process, "--expect-gases", str(NGASES), "--expect-steps", str(steps),
+    argv = ["-", "--process", process, "--expect-gases", str(ngases), "--expect-steps", str(steps),
             "--dt", repr(DT), "--max-rel", repr(MASS_RESID_PER_CALL), "--max-residual", repr(MASS_RESID_PER_CALL)]
     if process == "CU":
         argv += ["--max-closed", "0"]
@@ -358,7 +358,7 @@ def check_budget_lines(r, text, process, steps, gf, refreshes=None):
     rows = [row for row in all_rows if row["process"] == process]
     failures, summary = ctb.check(all_rows, ctb.build_parser().parse_args(argv), census)
     r.check(not failures, f"{process} budget (check_transport_budget.py): {summary['lines']} lines over "
-                          f"{summary['steps']} steps, each of the {NGASES} gases once per step, dt = {DT:g} s, "
+                          f"{summary['steps']} steps, each of the {ngases} gases once per step, dt = {DT:g} s, "
                           f"|rel| and column residual <= {MASS_RESID_PER_CALL:g} on each line"
                           + (", no closure" if process == "CU" else "")
                           + f" ({'; '.join(failures[:3]) if failures else 'no failure'})")
@@ -401,11 +401,8 @@ def check_budget_lines(r, text, process, steps, gf, refreshes=None):
     r.metrics.setdefault("budgets", {})[process] = budget
 
 
-def cmd_run(args):
-    r = Report(args.case, "run")
-    d = Path(args.case_dir)
-    text = rank0_log(d)
-    steps = int(round(args.hours * 3600 / DT))
+def check_run_log(r, d, text, args, steps, ngases):
+    """Common checks for completed runs with convection called at every step."""
     errors = sorted(p.name for p in d.glob("log.atmosphere.*.err"))
     r.check(args.exit_status == 0, f"exit status {args.exit_status}")
     r.check(not errors, f"no error log on any rank (error logs: {', '.join(errors) or 'none'})")
@@ -437,8 +434,8 @@ def cmd_run(args):
     line = m.groups() if m else None
     shown = (f"nMicmTransport = {line[0]}; PBL gas transport enabled = {line[1]}; convective gas transport "
              f"enabled = {line[2]}" if line else "missing")
-    r.check(line == (str(NGASES), args.pbl_transport, args.cu_transport),
-            f"transport line: {shown} (expected {NGASES} gases, PBL {args.pbl_transport}, CU {args.cu_transport})")
+    r.check(line == (str(ngases), args.pbl_transport, args.cu_transport),
+            f"transport line: {shown} (expected {ngases} gases, PBL {args.pbl_transport}, CU {args.cu_transport})")
     resolved = {p: (s, e, sup) for p, s, e, sup in RESOLVED.findall(text)}
     for process, enabled, scheme in (("PBL", args.pbl_transport, args.pbl), ("CU", args.cu_transport,
                                                                              args.convection)):
@@ -450,6 +447,14 @@ def cmd_run(args):
                      first_step=found[0] if found else None, last_step=found[-1] if found else None,
                      convection_calls={"L_CONV": lconv, "timer": calls}, transport_line=shown,
                      resolved={p: list(v) for p, v in resolved.items()})
+
+
+def cmd_run(args):
+    r = Report(args.case, "run")
+    d = Path(args.case_dir)
+    text = rank0_log(d)
+    steps = int(round(args.hours * 3600 / DT))
+    check_run_log(r, d, text, args, steps, NGASES)
     check_outputs(r, d, args, steps)
     for process in args.budget:
         check_budget_lines(r, text, process, steps, args.convection == GF)

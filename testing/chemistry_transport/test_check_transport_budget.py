@@ -54,6 +54,19 @@ def run(text, *args):
     return ctb.check(ctb.parse(text), ctb.build_parser().parse_args(["LOG", *args]), ctb.parse_census(text))
 
 
+def test_layer_change_and_substeps():
+    old = line(0, 1)
+    new = old + " max_dq=1.234E-9 max_nsub=6"
+    assert "max_nsub" not in ctb.parse(old)[0]
+    row, = ctb.parse(new)
+    assert row["max_dq"] == 1.234e-9 and row["max_nsub"] == 6
+    assert not run(new)[0]
+    assert run(new.replace("1.234E-9", "NaN"))[0]
+    assert run(new.replace("1.234E-9", "-1"))[0]
+    assert run(new.replace("max_nsub=6", "max_nsub=0"))[0]
+    assert run(new.replace("columns=28080", "columns=0"))[0]
+
+
 def test_valid_log_passes():
     failures, summary = run(log(), "--expect-gases", "3", "--expect-steps", "3", "--dt", "3")
     assert failures == [], failures
