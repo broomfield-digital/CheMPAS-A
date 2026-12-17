@@ -67,6 +67,28 @@ def test_layer_change_and_substeps():
     assert run(new.replace("columns=28080", "columns=0"))[0]
 
 
+def test_incomplete_diagnostics_do_not_pass_as_legacy_budgets():
+    old = line(0, 1)
+    for suffix in ("max_dq=NaN", "max_nsub=2", "max_dq=NaN max_nsub=-1",
+                   "max_dq=1e-9 max_nsub=3.5", "max_dq=bad max_nsub=3",
+                   "max_dq=1e-9 max_nsub=3 max_nsub=4"):
+        assert run(f"{old} {suffix}")[0], suffix
+    new = line(3, 1) + " max_dq=1e-9 max_nsub=2"
+    assert run(old + "\n" + new)[0]
+    assert run(new + "\n" + old)[0]
+    assert run(old + "\n" + new.replace("PBL", "CU"))[0]
+    assert not run(old + "\n" + line(3, 1))[0]
+
+
+def test_diagnostic_limits():
+    active = line(0, 1) + " max_dq=0 max_nsub="
+    assert not run(active + "10000")[0]
+    assert run(active + "10001")[0]
+    inactive = line(0, 1, columns=0, before=0., after=0., increment=0., rel=0.)
+    assert not run(inactive + " max_dq=0 max_nsub=0")[0]
+    assert run(inactive + " max_dq=1e-9 max_nsub=0")[0]
+
+
 def test_valid_log_passes():
     failures, summary = run(log(), "--expect-gases", "3", "--expect-steps", "3", "--dt", "3")
     assert failures == [], failures

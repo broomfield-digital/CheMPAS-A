@@ -25,6 +25,8 @@ ranks:
 Checks on the lines of --process (PBL by default):
   - every numeric field is finite (gfortran's MAX/MIN reductions drop NaN, so
     a NaN may show only in the masses, the increment and rel);
+  - max_dq and max_nsub appear together on every line or are both absent
+    throughout a pre-C6 log. With no active columns both are zero;
   - |after - before - increment| <= --max-rel * max(|before|, |after|): the
     increment is summed column by column, independently of the two totals;
   - |rel| <= --max-rel and residual <= --max-residual (closed columns conserve);
@@ -61,8 +63,9 @@ LINE = re.compile(
     r"\[transport\] budget (?P<process>PBL|CU) t=(?P<t>\S+) gas=(?P<gas>\d+) scalar=(?P<scalar>\d+) "
     r"before=(?P<before>\S+) after=(?P<after>\S+) increment=(?P<increment>\S+) rel=(?P<rel>\S+) "
     r"residual=(?P<residual>\S+) qmin=(?P<qmin>\S+) qmax=(?P<qmax>\S+) columns=(?P<columns>\d+) "
-    r"refresh=(?P<refresh>\S+) dt=(?P<dt>\S+)"
-    r"(?: max_dq=(?P<max_dq>\S+) max_nsub=(?P<max_nsub>\d+)(?=\s|$))?")
+    r"refresh=(?P<refresh>\S+) dt=(?P<dt>\S+)(?P<diagnostics>.*)")
+DIAGNOSTICS = re.compile(r"max_dq=(\S+)\s+max_nsub=(\d+)")
+MAX_NSUB = 10000  # max_outgoing in mpas_atmphys_pbl_edmf.F
 CENSUS = re.compile(
     r"\[transport\] census CU t=(?P<t>\S+) refresh=(?P<refresh>\S+) columns=(?P<columns>\d+) deep=(?P<deep>\d+) "
     r"shallow=(?P<shallow>\d+) midlevel=(?P<midlevel>\d+) closed=(?P<closed>\d+)"
@@ -78,11 +81,19 @@ def parse(text):
     for m in LINE.finditer(text):
         row = {k: float(m[k]) for k in NUMERIC}
         row["process"] = m["process"]
-        for key in ("gas", "scalar", "columns", "max_nsub"):
-            if m[key] is not None:
-                row[key] = int(m[key])
-        if m["max_dq"] is not None:
-            row["max_dq"] = float(m["max_dq"])
+        for key in ("gas", "scalar", "columns"):
+            row[key] = int(m[key])
+        # Only an empty suffix is a legacy record. Keep malformed lines in
+        # the budget so the checker can identify the affected gas and step.
+        suffix = m["diagnostics"].strip()
+        if suffix:
+            pair = DIAGNOSTICS.fullmatch(suffix)
+            try:
+                if pair is None:
+                    raise ValueError
+                row["max_dq"], row["max_nsub"] = float(pair[1]), int(pair[2])
+            except ValueError:
+                row["invalid_diagnostics"] = suffix
         rows.append(row)
     return rows
 
@@ -143,6 +154,7 @@ def check_census(census, steps, args):
 
 def check(rows, args, census=()):
     """(failures, summary) for the budget rows of args.process and, for CU, the census records."""
+    diagnostics = any("max_dq" in r for r in rows)
     rows = [r for r in rows if r["process"] == args.process]
     failures = []
     if args.process != "CU" and (args.expect_types or args.max_closed is not None):
@@ -157,10 +169,16 @@ def check(rows, args, census=()):
         if bad:
             failures.append(f"{where}: {', '.join(bad)} not finite")
             continue
-        if "max_dq" in r:
-            if not math.isfinite(r["max_dq"]) or r["max_dq"] < 0:
+        if "invalid_diagnostics" in r:
+            failures.append(f"{where}: malformed max_dq/max_nsub fields: {r['invalid_diagnostics']}")
+        elif diagnostics and "max_dq" not in r:
+            failures.append(f"{where}: missing max_dq and max_nsub")
+        elif "max_dq" in r:
+            if not math.isfinite(r["max_dq"]) or r["max_dq"] < 0 or (not r["columns"] and r["max_dq"] != 0):
                 failures.append(f"{where}: invalid max_dq {r['max_dq']}")
-            if (r["columns"] > 0) != (r["max_nsub"] > 0):
+            if r["max_nsub"] > MAX_NSUB:
+                failures.append(f"{where}: max_nsub {r['max_nsub']} exceeds {MAX_NSUB}")
+            elif (r["columns"] > 0) != (r["max_nsub"] > 0):
                 failures.append(f"{where}: max_nsub {r['max_nsub']} inconsistent with active column count")
         scale = max(abs(r["before"]), abs(r["after"]))
         if abs(r["after"] - r["before"] - r["increment"]) > args.max_rel * scale:

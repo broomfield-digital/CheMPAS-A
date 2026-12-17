@@ -93,7 +93,7 @@ def checked_rows(r, text, kind, mapping):
             rows = [x for x in parsed if x["process"] == process and x["gas"] == index]
             complete = ([x["t"] for x in rows] == expected_times and
                         all(x["scalar"] == scalar and (process != "PBL" or x["columns"] == cadence.NCELLS)
-                            and 1 <= x.get("max_nsub", 0) <= 10000 and np.isfinite(x["max_dq"])
+                            and 1 <= x.get("max_nsub", 0) <= budget.MAX_NSUB and np.isfinite(x["max_dq"])
                             and x["max_dq"] >= 0 and x["qmax"] >= x["qmin"] >= -cu.FLOOR_ATOL
                             and x["before"] > 0 and x["after"] > 0 and x["residual"] >= 0
                             and x["rel"] == x["increment"] / x["before"] for x in rows))

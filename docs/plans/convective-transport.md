@@ -2219,9 +2219,12 @@ substeps and peak layer change in kg/kg.
 
 ### Regression checks
 
-- 117 Python tests passed, including synthetic failures for the gas map,
-  substeps, incomplete records and mass accounting. The direct script
-  sweep passed. All 890 checks in 19 Fortran programs passed.
+- 119 Python tests passed, including synthetic failures for the gas map,
+  substeps, incomplete records and mass accounting. Review added two tests
+  for the standalone budget checker. It now rejects partial or malformed
+  `max_dq` and `max_nsub` fields and still accepts older logs that omit
+  both throughout. The direct script sweep passed. All 890 checks in
+  19 Fortran programs passed.
 - The eight-rank initialization tests passed 108 checks across 12
   rejections. These cover PBL-only requests with parameterized convection,
   both crossed PBL pairings, Kain-Fritsch, original Tiedtke, each
@@ -2248,7 +2251,7 @@ writer and one thread per rank. Both builds used `fb20157f` with clean
 source and identical external source hashes. The reactive runs took
 place from 02:42:39 to 02:49:57 UTC on 2026-12-17. The input preparation
 was at `dbbb4768`. The runner was untracked when the runs started.
-Commit `1658a152` records it and the final checker. The first pass had 496
+Commit `1658a152` records it and the reactive checker. The first pass had 496
 checks. Review added explicit pairwise namelist checks and detection of
 finite NetCDF fill values. The final 500 checks reproduced the original
 CSV. Two passes on the losslessly compressed histories produced identical
