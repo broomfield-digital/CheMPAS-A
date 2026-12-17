@@ -37,11 +37,25 @@ def test_bad_grid():
 def test_balanced_transfer():
     z = day.HeightBins(np.array([[0., 1000., 2000.]]))
     a, b = (z.inventory(np.array([p])) for p in ([1., 3.], [2., 2.]))
-    row = day.redistribution("nt-lnox", 24, "N", a, b)
+    row = day.redistribution("nt-lnox", 24, "N", a, b, a - b)
     assert row["unit"] == "mol" and row["total_off"] == row["total_on"] == 4.
     assert row["centroid_on_m"] - row["centroid_off_m"] == 250.
     assert row["d_0_1km"] == -1. and row["d_1_2km"] == 1.
     assert sum(row[k] for k in day.BANDS) == 0.
+    try:
+        day.redistribution("nt-lnox", 24, "N", a, b, b - a)
+    except ValueError:
+        return
+    raise AssertionError("accepted reversed band differences with the correct sum")
+
+
+def test_small_signal():
+    bins = day.HeightBins(np.array([[0., 1000., 2000.]]))
+    x, y = np.array([[1e18, 2.]]), np.array([[1e18, 1.]])
+    a, b, delta = map(bins.inventory, (x, y, x - y))
+    np.testing.assert_array_equal(a[:-1], b[:-1])
+    row = day.redistribution("gf-chapman", 24, "qO2", a, b, delta)
+    assert row["d_1_2km"] == 1.
 
 
 def test_sparse_checkpoints():

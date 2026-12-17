@@ -45,31 +45,43 @@ class HeightBins:
         return np.r_[np.diff([0., *below, amount.sum()]), (self.mid * amount).sum()]
 
 
-def profiles(directory, kind):
-    """Inventory and first moment at each six-hour checkpoint, including all terrain."""
-    with Dataset(directory / "history.nc") as ds:
-        ds.set_auto_mask(False)
-        z = ds["zgrid"][:]
+def profiles(on, off, kind):
+    """Use the bitwise-identical dry mass after the pair comparison.
+
+    Subtract gas mixing ratios before integrating the differences. In
+    particular, a small O2 signal can be lost between two global sums.
+    """
+    with Dataset(on / "history.nc") as a, Dataset(off / "history.nc") as b:
+        a.set_auto_mask(False)
+        b.set_auto_mask(False)
+        z = a["zgrid"][:]
         bins = HeightBins(z)
-        weight = ds["areaCell"][:][:, None] * np.diff(z, axis=1) * ds["zz"][:]
+        weight = a["areaCell"][:][:, None] * np.diff(z, axis=1) * a["zz"][:]
         for t in range(1, len(HOURS) + 1):
-            mass = weight * ds["rho_zz"][t]
-            values = {g: bins.inventory(ds[g][t] * mass) for g in reactive.GASES[kind]}
-            for name, terms in reactive.INVARIANTS[kind].items():
-                values[name] = reactive.moles(values, terms)
-            yield values
+            mass = weight * a["rho_zz"][t]
+            states = ({}, {}, {})
+            for g in reactive.GASES[kind]:
+                left, right = a[g][t], b[g][t]
+                for values, q in zip(states, (left, right, left - right)):
+                    values[g] = bins.inventory(q * mass)
+            for values in states:
+                for name, terms in reactive.INVARIANTS[kind].items():
+                    values[name] = reactive.moles(values, terms)
+            yield states
 
 
-def redistribution(case, hour, species, on, off):
+def redistribution(case, hour, species, on, off, delta):
     """Use the source run's own total for each centroid, including reactive species."""
-    if on.shape != off.shape or on.shape != (len(BANDS) + 1,):
+    if any(x.shape != (len(BANDS) + 1,) for x in (on, off, delta)):
         raise ValueError("expected all height bands and one first moment")
     total_on, total_off = on[:-1].sum(), off[:-1].sum()
-    if (not np.isfinite([on, off]).all() or min(total_on, total_off) <= 0
+    if (not np.isfinite([on, off, delta]).all() or min(total_on, total_off) <= 0
             or min(on.min(), off.min()) < -cu.MASS_RESID_PER_CALL * max(total_on, total_off)):
         raise ValueError(f"invalid inventory in {case} hour {hour} for {species}")
-    change = on[:-1] - off[:-1]
-    if abs(change.sum() - (total_on - total_off)) > cu.MASS_RESID_PER_CALL * max(total_on, total_off):
+    change = delta[:-1]
+    tol = cu.MASS_RESID_PER_CALL * max(total_on, total_off)
+    if (abs(change.sum() - (total_on - total_off)) > tol
+            or not np.allclose(change, on[:-1] - off[:-1], atol=tol, rtol=0.)):
         raise ValueError("band differences do not account for domain change")
     return dict(case=case, hour=hour, tracer=species, unit="kg" if species.startswith("q") else "mol",
                 total_on=total_on, total_off=total_off, centroid_on_m=on[-1] / total_on,
@@ -116,9 +128,9 @@ def compare_pair(on, off, kind, scheme, results):
     if results[True].data["failures"]:
         return []
     rows = []
-    for t, (hour, a, b) in enumerate(zip(HOURS, profiles(on, kind), profiles(off, kind)), 1):
+    for t, (hour, (a, b, delta)) in enumerate(zip(HOURS, profiles(on, off, kind)), 1):
         for name in a:
-            row = redistribution(f"{scheme}-{kind}", hour, name, a[name], b[name])
+            row = redistribution(f"{scheme}-{kind}", hour, name, a[name], b[name], delta[name])
             for mode, key in ((True, "total_on"), (False, "total_off")):
                 gases = results[mode].metrics["gases"]
                 totals = {g: x["history_kg"][t] for g, x in gases.items()}
